@@ -524,12 +524,13 @@ export class SubscriptionService {
                     new GetHostsForUserQuery(userEntity.id, false, false),
                 );
 
-                formattedHosts = await this.resolveProxyConfigService.resolveProxyConfig({
-                    subscriptionSettings: settings,
-                    hosts: hostsResponse.isOk ? hostsResponse.response : [],
-                    user: userEntity,
-                    hostsOverrides,
-                });
+                ({ hosts: formattedHosts } =
+                    await this.resolveProxyConfigService.resolveProxyConfig({
+                        subscriptionSettings: settings,
+                        hosts: hostsResponse.isOk ? hostsResponse.response : [],
+                        user: userEntity,
+                        hostsOverrides,
+                    }));
 
                 xrayLinks = this.xrayGeneratorService.generateLinks(formattedHosts, false, {});
             }
@@ -1048,12 +1049,13 @@ export class SubscriptionService {
 
             const formatOrSkip = async (hosts: typeof allHosts, allowEmpty: boolean = false) => {
                 if (hosts.length === 0 && !allowEmpty) return [];
-                return this.resolveProxyConfigService.resolveProxyConfig({
+                const resolved = await this.resolveProxyConfigService.resolveProxyConfig({
                     subscriptionSettings: settings,
                     hosts,
                     user: userEntity,
                     hostsOverrides,
                 });
+                return resolved.hosts;
             };
 
             const formattedEnabled = await formatOrSkip(enabledHosts, true);
