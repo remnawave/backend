@@ -63,6 +63,12 @@ export interface IResolveProxyConfigOptions {
     matchedRuleName?: ISRRContext['matchedRuleName'];
 }
 
+export interface IResolveProxyConfigResult {
+    hosts: ResolvedProxyConfig[];
+    /** `true` when `hosts` are service hosts built from custom remarks, not user's real hosts. */
+    isFallback: boolean;
+}
+
 @Injectable()
 export class ResolveProxyConfigService {
     private readonly subPublicDomain: string;
@@ -75,7 +81,7 @@ export class ResolveProxyConfigService {
 
     public async resolveProxyConfig(
         options: IResolveProxyConfigOptions,
-    ): Promise<ResolvedProxyConfig[]> {
+    ): Promise<IResolveProxyConfigResult> {
         const {
             user,
             hostsOverrides,
@@ -86,7 +92,7 @@ export class ResolveProxyConfigService {
         } = options;
 
         if (subscriptionSettings === null) {
-            return [];
+            return { hosts: [], isFallback: false };
         }
 
         if (matchedRuleName) {
@@ -110,9 +116,12 @@ export class ResolveProxyConfigService {
             options.hosts.length,
         );
         if (earlyRemarks !== null) {
-            return this.createFallbackHosts(
-                this.templateRemarks(earlyRemarks, user, subscriptionSettings),
-            );
+            return {
+                hosts: this.createFallbackHosts(
+                    this.templateRemarks(earlyRemarks, user, subscriptionSettings),
+                ),
+                isFallback: true,
+            };
         }
 
         const hosts = this.applyShuffle(options.hosts);
@@ -156,7 +165,7 @@ export class ResolveProxyConfigService {
             }
         }
 
-        return resolvedProxyConfigs;
+        return { hosts: resolvedProxyConfigs, isFallback: false };
     }
 
     private resolveEarlyExitRemarks(

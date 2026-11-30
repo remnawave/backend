@@ -31,15 +31,16 @@ export class RenderTemplatesService {
     }> {
         const { srrContext, user, hosts, hostsOverrides, fallbackOptions } = params;
 
-        const formattedHosts = await this.resolveProxyConfigService.resolveProxyConfig({
-            subscriptionSettings: srrContext.subscriptionSettings,
-            hosts,
-            user,
-            hostsOverrides,
-            fallbackOptions,
-            excludeHostsByTags: srrContext.excludeHostsByTags,
-            matchedRuleName: srrContext.matchedRuleName,
-        });
+        const { hosts: formattedHosts, isFallback } =
+            await this.resolveProxyConfigService.resolveProxyConfig({
+                subscriptionSettings: srrContext.subscriptionSettings,
+                hosts,
+                user,
+                hostsOverrides,
+                fallbackOptions,
+                excludeHostsByTags: srrContext.excludeHostsByTags,
+                matchedRuleName: srrContext.matchedRuleName,
+            });
 
         const mapperContext: IHostMapperContext = { srrRuleName: srrContext.matchedRuleName };
 
@@ -72,6 +73,7 @@ export class RenderTemplatesService {
                         false,
                         srrContext.isExtendedClient,
                         srrContext.overrideTemplateName,
+                        isFallback,
                     ),
                     contentType: SUBSCRIPTION_CONFIG_TYPES['MIHOMO'].CONTENT_TYPE,
                 };
@@ -94,6 +96,7 @@ export class RenderTemplatesService {
                         true,
                         false,
                         srrContext.overrideTemplateName,
+                        isFallback,
                     ),
                     contentType: SUBSCRIPTION_CONFIG_TYPES['STASH'].CONTENT_TYPE,
                 };
@@ -120,7 +123,7 @@ export class RenderTemplatesService {
     ): Promise<ResolvedProxyConfig[]> {
         const { user, hosts, hostsOverrides, subscriptionSettings, fallbackOptions } = options;
 
-        return await this.resolveProxyConfigService.resolveProxyConfig({
+        const { hosts: resolvedHosts } = await this.resolveProxyConfigService.resolveProxyConfig({
             subscriptionSettings,
             hosts,
             user,
@@ -128,5 +131,7 @@ export class RenderTemplatesService {
             fallbackOptions,
             matchedRuleName: 'RAW',
         });
+
+        return resolvedHosts;
     }
 }

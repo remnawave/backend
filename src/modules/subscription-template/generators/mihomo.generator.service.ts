@@ -134,6 +134,7 @@ export class MihomoGeneratorService {
         isStash = false,
         isExtendedClient = false,
         overrideTemplateName?: string,
+        isFallback = false,
     ): Promise<string> {
         try {
             const templateType = isStash ? 'STASH' : 'MIHOMO';
@@ -169,7 +170,7 @@ export class MihomoGeneratorService {
                 entries.push({ node, tags: host.metadata.tags });
             }
 
-            return await this.renderConfig(entries, yamlConfig);
+            return await this.renderConfig(entries, yamlConfig, isFallback);
         } catch (error) {
             this.logger.error('Error generating clash config:', error);
             return '';
@@ -576,6 +577,7 @@ export class MihomoGeneratorService {
     private async renderConfig(
         entries: MihomoProxyEntry[],
         yamlConfig: Record<string, unknown>,
+        isFallback: boolean,
     ): Promise<string> {
         try {
             const { remnawave: _remnawave, ...templateConfig } = yamlConfig;
@@ -597,16 +599,14 @@ export class MihomoGeneratorService {
                     const { remnawave: _remnawave, ...restGroup } = group;
                     const cleanGroup = remnawaveCustom ? restGroup : group;
 
-                    const remarks = this.resolveGroupRemarks(remnawaveCustom, entries);
-
                     return {
                         ...cleanGroup,
-                        proxies: [
-                            ...(Array.isArray(cleanGroup.proxies)
-                                ? (cleanGroup.proxies as string[])
-                                : []),
-                            ...remarks,
-                        ],
+                        proxies: this.resolveGroupProxies(
+                            cleanGroup.proxies,
+                            remnawaveCustom,
+                            entries,
+                            isFallback,
+                        ),
                     };
                 }),
             };
@@ -621,6 +621,26 @@ export class MihomoGeneratorService {
             this.logger.error(`Error rendering yaml config: ${error}`);
             return '';
         }
+    }
+
+    private resolveGroupProxies(
+        templateProxies: unknown,
+        remnawaveCustom: Record<string, unknown> | undefined,
+        entries: MihomoProxyEntry[],
+        isFallback: boolean,
+    ): string[] {
+        if (
+            isFallback &&
+            entries.length > 0 &&
+            remnawaveCustom?.['replace-proxies-on-fallback'] === true
+        ) {
+            return entries.map((entry) => entry.node.name);
+        }
+
+        return [
+            ...(Array.isArray(templateProxies) ? (templateProxies as string[]) : []),
+            ...this.resolveGroupRemarks(remnawaveCustom, entries),
+        ];
     }
 
     private resolveGroupRemarks(
