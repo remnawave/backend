@@ -120,6 +120,8 @@ const XMUX_FIELD_MAP: [string, string, boolean?][] = [
 
 interface RemnawaveRootConfig {
     includeHiddenHosts?: boolean;
+    // Opt in only for templates assigned to XHTTP-capable Stash clients.
+    allowStashXhttp?: boolean;
 }
 
 @Injectable()
@@ -128,11 +130,20 @@ export class MihomoGeneratorService {
 
     constructor(private readonly subscriptionTemplateService: SubscriptionTemplateService) {}
 
+    public async includesHiddenStashHosts(templateName?: string): Promise<boolean> {
+        const template = (await this.subscriptionTemplateService.getCachedTemplateByType(
+            'STASH',
+            templateName,
+        )) as { remnawave?: RemnawaveRootConfig };
+        return template?.remnawave?.includeHiddenHosts === true;
+    }
+
     public async generateConfig(
         hosts: ResolvedProxyConfig[],
         isStash = false,
         isExtendedClient = false,
         overrideTemplateName?: string,
+        userAgent = '',
     ): Promise<string> {
         try {
             const templateType = isStash ? 'STASH' : 'MIHOMO';
@@ -146,6 +157,9 @@ export class MihomoGeneratorService {
             const includeHidden =
                 (yamlConfig.remnawave as RemnawaveRootConfig | undefined)?.includeHiddenHosts ??
                 false;
+            const allowStashXhttp =
+                (yamlConfig.remnawave as RemnawaveRootConfig | undefined)?.allowStashXhttp ===
+                    true && this.supportsStashXhttp(userAgent);
 
             const data: MihomoData = { proxies: [], rules: [] };
             const proxyRemarks: string[] = [];
@@ -156,10 +170,14 @@ export class MihomoGeneratorService {
 
                 if (UNSUPPORTED_TRANSPORTS.has(host.transport)) continue;
                 if (UNSUPPORTED_PROTOCOLS.has(host.protocol)) continue;
-                if (isStash && host.transport === 'xhttp') continue;
+                if (isStash && host.transport === 'xhttp' && !allowStashXhttp) continue;
 
                 const node = this.buildProxyNode(host, isExtendedClient);
                 if (!node) continue;
+
+                if (isStash && host.transport === 'xhttp') {
+                    this.normalizeStashXhttpSni(node);
+                }
 
                 data.proxies.push(node);
                 proxyRemarks.push(host.finalRemark);
@@ -178,6 +196,40 @@ export class MihomoGeneratorService {
         if (!node) return null;
 
         return applyHostMapper(node, host.clientOverrides.mapper.mihomo, host);
+    }
+
+    private supportsStashXhttp(userAgent: string): boolean {
+        const match =
+            /^(Stash|StashMac)\/(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?=$|[\s(])/i.exec(
+                userAgent,
+            );
+        if (!match) return false;
+
+        const major = Number(match[2]);
+        const minor = Number(match[3]);
+        const mac =
+            match[1].toLowerCase() === 'stashmac' ||
+            /\b(?:macos|macintosh|mac os x)\b/i.test(userAgent);
+        const [minMajor, minMinor] = mac || major >= 4 ? [4, 3] : [3, 6];
+        return major > minMajor || (major === minMajor && minor >= minMinor);
+    }
+
+    private normalizeStashXhttpSni(node: ProxyNode): void {
+        const normalize = (settings: Record<string, unknown>): void => {
+            if (settings.sni === undefined && typeof settings.servername === 'string') {
+                settings.sni = settings.servername;
+            }
+            delete settings.servername;
+        };
+
+        normalize(node);
+        const options = node['xhttp-opts'];
+        if (options && typeof options === 'object') {
+            const download = (options as Record<string, unknown>)['download-settings'];
+            if (download && typeof download === 'object') {
+                normalize(download as Record<string, unknown>);
+            }
+        }
     }
 
     private buildBaseProxyNode(
