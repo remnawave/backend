@@ -71,7 +71,7 @@ function host(overrides = {}) {
         ...overrides,
     };
 }
-async function render(remnawave, hosts = [host()], stash = true) {
+async function render(remnawave, hosts = [host()], stash = true, userAgent = 'Stash/3.6.0') {
     const template = {
         remnawave,
         rules: ['MATCH,DIRECT'],
@@ -80,8 +80,38 @@ async function render(remnawave, hosts = [host()], stash = true) {
     const service = new MihomoGeneratorService({
         getCachedTemplateByType: async () => structuredClone(template),
     });
-    return yaml.load(await service.generateConfig(hosts, stash));
+    return yaml.load(await service.generateConfig(hosts, stash, false, undefined, userAgent));
 }
+
+test('Stash XHTTP applies a minimum stable version without an upper bound', async () => {
+    for (const ua of [
+        'Stash/3.6',
+        'StashMac/4.3.0',
+        'Stash/4.3.0',
+        'Stash/5.0.0',
+        'StashMac/7.2.1',
+    ]) {
+        assert.equal(
+            (await render({ allowStashXhttp: true }, [host()], true, ua)).proxies.length,
+            1,
+            ua,
+        );
+    }
+    for (const ua of [
+        '',
+        'Stash/3.5.99',
+        'StashMac/4.2.99',
+        'Stash/4.2.0',
+        'Stash/6.0.0-beta',
+        'Other/6.0.0',
+    ]) {
+        assert.equal(
+            (await render({ allowStashXhttp: true }, [host()], true, ua)).proxies.length,
+            0,
+            ua,
+        );
+    }
+});
 
 test('legacy and malformed opt-ins keep Stash XHTTP excluded', async () => {
     for (const value of [undefined, false, 'true', 1, null]) {

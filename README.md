@@ -7,18 +7,20 @@ Learn more about Remnawave Panel [here](https://docs.rw/).
 ## Opt-in XHTTP subscriptions for Stash
 
 Stash documents VLESS/XHTTP support starting with iOS/tvOS 3.6 and macOS 4.3.
-For a STASH template assigned only to compatible clients, opt in with:
+To enable XHTTP for compatible clients in a STASH template, opt in with:
 
 ```yaml
 remnawave:
   allowStashXhttp: true
 ```
 
-The default remains `false`, preserving subscriptions for older clients. This is
-an administrator-controlled capability setting, not automatic User-Agent version
-detection. Subscription exclusions and account access are unchanged. Stash now
-passes eligible hidden hosts to the generator, like Mihomo, so the existing
-`includeHiddenHosts` setting can be honored; hidden hosts remain excluded by default.
+The default remains `false`. With opt-in enabled, the server checks the Stash
+User-Agent against the documented minimum, with no upper version limit. Older
+clients, prereleases, and unrecognized User-Agents continue to receive the legacy
+protocol set. Unlabelled Stash 4.x User-Agents use the macOS minimum.
+Subscription exclusions and account access are unchanged. The existing
+`includeHiddenHosts` option controls whether hidden hosts participate in Stash
+fallback checks and naming. Its default excludes hidden hosts.
 Only expose protocol-specific groups when eligible hosts exist; an empty Stash
 group can fall back to DIRECT. Internal template controls are removed from output.
 XHTTP TLS server names use Stash's `sni`, including separate download settings.

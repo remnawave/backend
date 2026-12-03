@@ -30,9 +30,16 @@ export class RenderTemplatesService {
     }> {
         const { srrContext, user, hosts, hostsOverrides, fallbackOptions } = params;
 
+        const visibleHosts =
+            srrContext.matchedResponseType === 'STASH' &&
+            !(await this.mihomoGeneratorService.includesHiddenStashHosts(
+                srrContext.overrideTemplateName,
+            ))
+                ? hosts.filter((host) => !host.isHidden)
+                : hosts;
         const formattedHosts = await this.resolveProxyConfigService.resolveProxyConfig({
             subscriptionSettings: srrContext.subscriptionSettings,
-            hosts,
+            hosts: visibleHosts,
             user,
             hostsOverrides,
             fallbackOptions,
@@ -87,6 +94,7 @@ export class RenderTemplatesService {
                         true,
                         false,
                         srrContext.overrideTemplateName,
+                        srrContext.userAgent,
                     ),
                     contentType: SUBSCRIPTION_CONFIG_TYPES['STASH'].CONTENT_TYPE,
                 };
