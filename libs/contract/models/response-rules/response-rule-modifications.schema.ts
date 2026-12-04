@@ -126,7 +126,8 @@ export const ResponseRuleModificationsSchema = z
                     '- `^koala-clash/`\n\n' +
                     '**Default Xray extended clients:**\n' +
                     '- `^Happ/`\n' +
-                    '- `^INCY/`\n\n' +
+                    '- `^INCY/`\n' +
+                    '- `^gatygo/`\n\n' +
                     '**Example:** `["^MyClient/", "^CustomApp\\\\/v2"]`',
             }),
         disableHwidCheck: z.boolean().optional().meta({
