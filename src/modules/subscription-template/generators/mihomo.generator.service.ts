@@ -160,7 +160,12 @@ export class MihomoGeneratorService {
                 ) {
                     continue;
                 }
-                if (UNSUPPORTED_PROTOCOLS.has(host.protocol)) continue;
+                if (
+                    UNSUPPORTED_PROTOCOLS.has(host.protocol) &&
+                    (isStash || !this.hasMihomoMapperForRule(host, mapperContext))
+                ) {
+                    continue;
+                }
                 if (isStash && host.transport === 'xhttp') continue;
 
                 const node = this.buildProxyNode(host, isExtendedClient, mapperContext);
@@ -178,6 +183,20 @@ export class MihomoGeneratorService {
 
     private hasMihomoMapper(host: ResolvedProxyConfig): boolean {
         return (host.clientOverrides.mapper.mihomo?.length ?? 0) > 0;
+    }
+
+    // Mihomo reads `type: masque` as Cloudflare WARP and refuses the whole profile without its
+    // keys, so the node goes only to the response rules its Mihomo mapper names in `when.srrRule`.
+    private hasMihomoMapperForRule(
+        host: ResolvedProxyConfig,
+        mapperContext: IHostMapperContext,
+    ): boolean {
+        const { srrRuleName } = mapperContext;
+        if (!srrRuleName) return false;
+
+        return (host.clientOverrides.mapper.mihomo ?? []).some(
+            (operation) => operation.when?.srrRule?.includes(srrRuleName) ?? false,
+        );
     }
 
     private buildProxyNode(
@@ -198,6 +217,10 @@ export class MihomoGeneratorService {
     ): ProxyNode | null {
         if (host.protocol === 'hysteria') {
             return this.buildHysteria2Node(host, isExtendedClient);
+        }
+
+        if (host.protocol === 'masque') {
+            return this.buildMasqueNode(host, isExtendedClient);
         }
 
         const node: ProxyNode = {
@@ -784,6 +807,50 @@ export class MihomoGeneratorService {
             ...(fingerprint && { 'client-fingerprint': fingerprint }),
             ...(alpn && { alpn: alpn.split(',') }),
         };
+    }
+
+    private buildMasqueNode(
+        host: ResolvedProxyConfig,
+        isExtendedClient: boolean,
+    ): ProxyNode | null {
+        if (host.protocol !== 'masque' || host.transport !== 'masque' || host.security !== 'tls') {
+            return null;
+        }
+
+        const { serverName, alpn, pinnedPeerCertSha256 } = host.securityOptions;
+        const { user, pass, host: authority, path } = host.transportOptions;
+
+        // As in Xray: HTTP/2 when ALPN has h2 and no h3, HTTP/3 otherwise.
+        const alpnList = (alpn ?? '').split(',').map((value) => value.trim());
+        const isHttp2 = alpnList.includes('h2') && !alpnList.includes('h3');
+        const pin = pinnedPeerCertSha256
+            ?.split(',')
+            .map((value) => value.trim())
+            .find(Boolean);
+
+        const node: ProxyNode = {
+            name: host.finalRemark,
+            type: 'masque',
+            server: host.address,
+            port: host.port,
+            username: user,
+            password: pass,
+            ...(serverName && { sni: serverName }),
+            ...(isHttp2 && { network: 'h2', 'client-fingerprint': this.resolveFingerprint(host) }),
+            ...(pin && { fingerprint: pin }),
+            ...(authority && { host: authority }),
+            ...(path && { path }),
+            udp: true,
+        };
+
+        if (isExtendedClient && host.clientOverrides.serverDescription) {
+            node.serverDescription = Buffer.from(
+                host.clientOverrides.serverDescription,
+                'base64',
+            ).toString();
+        }
+
+        return node;
     }
 
     private applyFieldMap(
