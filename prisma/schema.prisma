@@ -555,6 +555,14 @@ model ConfigProfileSnippets {
   @@map("config_profile_snippets")
 }
 
+model ClientXraySnippets {
+  name      String   @id @db.VarChar(255)
+  snippet   Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("client_xray_snippets")
+}
+
 model ExternalSquads {
   uuid                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   viewPosition          Int      @default(autoincrement()) @map("view_position")

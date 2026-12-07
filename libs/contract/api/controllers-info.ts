@@ -116,6 +116,11 @@ export const CONTROLLERS_INFO = {
         description: '',
         resource: 'snippets',
     },
+    CLIENT_XRAY_SNIPPETS: {
+        tag: 'Client Xray Snippets Controller',
+        description: 'Manage snippets for client Xray JSON subscriptions.',
+        resource: 'client-xray-snippets',
+    },
     REMNAAWAVE_SETTINGS: {
         tag: 'Remnawave Settings Controller',
         description: '',
