@@ -1,3 +1,5 @@
+import { createZodDto } from 'nestjs-zod';
+
 import { Body, Controller, HttpStatus, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 
@@ -20,13 +22,15 @@ import { ROLE } from '@libs/contracts/constants';
 
 import {
     CreateSnippetBodyDto,
-    CreateSnippetResponseDto,
     DeleteSnippetBodyDto,
     GetSnippetsResponseDto,
     UpdateSnippetBodyDto,
-    UpdateSnippetResponseDto,
 } from '../config-profiles/dtos/snippets.dtos';
 import { ClientXraySnippetsService } from './client-xray-snippets.service';
+
+class SaveClientXraySnippetResponseDto extends createZodDto(
+    CreateClientXraySnippetCommand.ResponseSchema,
+) {}
 
 @ApiBearerAuth('Authorization')
 @ApiScopeResource(CONTROLLERS_INFO.CLIENT_XRAY_SNIPPETS.resource)
@@ -50,9 +54,11 @@ export class ClientXraySnippetsController {
     @Endpoint({
         command: CreateClientXraySnippetCommand,
         httpCode: HttpStatus.CREATED,
-        type: CreateSnippetResponseDto,
+        type: SaveClientXraySnippetResponseDto,
     })
-    async createSnippet(@Body() body: CreateSnippetBodyDto): Promise<CreateSnippetResponseDto> {
+    async createSnippet(
+        @Body() body: CreateSnippetBodyDto,
+    ): Promise<SaveClientXraySnippetResponseDto> {
         return {
             response: errorHandler(await this.snippets.saveSnippet(body.name, body.snippet, true)),
         };
@@ -61,9 +67,11 @@ export class ClientXraySnippetsController {
     @Endpoint({
         command: UpdateClientXraySnippetCommand,
         httpCode: HttpStatus.OK,
-        type: UpdateSnippetResponseDto,
+        type: SaveClientXraySnippetResponseDto,
     })
-    async updateSnippet(@Body() body: UpdateSnippetBodyDto): Promise<UpdateSnippetResponseDto> {
+    async updateSnippet(
+        @Body() body: UpdateSnippetBodyDto,
+    ): Promise<SaveClientXraySnippetResponseDto> {
         return {
             response: errorHandler(await this.snippets.saveSnippet(body.name, body.snippet, false)),
         };

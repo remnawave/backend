@@ -37,12 +37,14 @@ export class ClientXraySnippetsService {
 
         try {
             const data = { snippet: snippet as Prisma.InputJsonArray };
-            if (create) {
-                await this.prisma.tx.clientXraySnippets.create({ data: { name, ...data } });
-            } else {
-                await this.prisma.tx.clientXraySnippets.update({ where: { name }, data });
-            }
-            return await this.list();
+            const select = { name: true, snippet: true } as const;
+            const saved = create
+                ? await this.prisma.tx.clientXraySnippets.create({
+                      data: { name, ...data },
+                      select,
+                  })
+                : await this.prisma.tx.clientXraySnippets.update({ where: { name }, data, select });
+            return ok(saved);
         } catch (error) {
             if (error instanceof Prisma.PrismaClientKnownRequestError) {
                 if (error.code === 'P2002') return fail(ERRORS.SNIPPET_NAME_ALREADY_EXISTS);
