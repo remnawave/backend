@@ -1,4 +1,5 @@
 export const SNIPPETS_CONTROLLER = 'snippets' as const;
+export const CLIENT_XRAY_SNIPPETS_CONTROLLER = 'client-xray-snippets' as const;
 
 const ACTIONS_ROUTE = 'actions' as const;
 

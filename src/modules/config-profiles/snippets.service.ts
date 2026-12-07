@@ -2,6 +2,7 @@ import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 
 import { Injectable, Logger } from '@nestjs/common';
 
+import { validateSnippetContent } from '@common/helpers/validate-snippet-content';
 import { fail, ok, TResult } from '@common/types';
 import { ERRORS } from '@libs/contracts/constants/errors';
 
@@ -55,13 +56,8 @@ export class SnippetsService {
         snippet: object,
     ): Promise<TResult<GetSnippetsResponseModel>> {
         try {
-            if (!Array.isArray(snippet) || snippet.length === 0) {
-                return fail(ERRORS.SNIPPET_CANNOT_BE_EMPTY);
-            }
-
-            if (snippet.some((item) => Object.keys(item).length === 0)) {
-                return fail(ERRORS.SNIPPET_CANNOT_CONTAIN_EMPTY_OBJECTS);
-            }
+            const validationError = validateSnippetContent(snippet);
+            if (validationError) return fail(validationError);
 
             const snippetEntity = new SnippetEntity({
                 name,
@@ -93,13 +89,8 @@ export class SnippetsService {
         snippet: object,
     ): Promise<TResult<GetSnippetsResponseModel>> {
         try {
-            if (!Array.isArray(snippet) || snippet.length === 0) {
-                return fail(ERRORS.SNIPPET_CANNOT_BE_EMPTY);
-            }
-
-            if (snippet.some((item) => Object.keys(item).length === 0)) {
-                return fail(ERRORS.SNIPPET_CANNOT_CONTAIN_EMPTY_OBJECTS);
-            }
+            const validationError = validateSnippetContent(snippet);
+            if (validationError) return fail(validationError);
 
             const existingSnippet = await this.snippetsRepository.findByName(name);
 

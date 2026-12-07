@@ -51,6 +51,9 @@ export interface XrayJsonConfig {
         serverDescription?: string;
     };
     remnawave?: TRemnawaveInjector;
+    snippets?: unknown;
+    dns?: unknown;
+    routing?: { rules?: unknown };
 }
 
 export interface IGenerateConfigParams {

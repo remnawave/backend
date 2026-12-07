@@ -1,9 +1,7 @@
 import { hasher } from 'node-object-hash';
 import {
-    BalancingRule,
     InboundConfig,
     MasqueInboundConfig,
-    RoutingRule,
     ShadowsocksInboundConfig,
     sortXrayConfig,
     TLSCertConfig,
@@ -19,6 +17,7 @@ import { getVlessFlow } from '@common/utils/flow/get-vless-flow';
 
 import { UserForConfigEntity } from '@modules/users/entities/users-for-config';
 
+import { collectRootSnippetFields, replaceSnippetsInArray } from './snippet-expansion';
 import {
     getDecodedKeySize,
     getSsPassword,
@@ -340,17 +339,17 @@ export class XRayConfig {
         this.replaceSnippetsInRoot(snippets);
 
         if (this.config.outbounds) {
-            this.replaceSnippetsInArray(this.config.outbounds, snippets);
+            replaceSnippetsInArray(this.config.outbounds, snippets);
         }
 
         if (!this.config.routing) return;
 
         if (this.config.routing.rules) {
-            this.replaceSnippetsInArray(this.config.routing.rules, snippets);
+            replaceSnippetsInArray(this.config.routing.rules, snippets);
         }
 
         if (this.config.routing.balancers) {
-            this.replaceSnippetsInArray(this.config.routing.balancers, snippets);
+            replaceSnippetsInArray(this.config.routing.balancers, snippets);
         }
     }
 
@@ -366,49 +365,10 @@ export class XRayConfig {
 
         delete config.snippets;
 
-        if (!Array.isArray(names)) return;
-
-        const merged: Record<string, unknown> = {};
-
-        for (const name of names) {
-            const snippet = snippetsMap.get(name);
-            if (!snippet) continue;
-
-            for (const part of Array.isArray(snippet) ? snippet : [snippet]) {
-                if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
-
-                Object.assign(merged, part);
-            }
-        }
-
-        for (const [key, value] of Object.entries(merged)) {
+        for (const [key, value] of Object.entries(collectRootSnippetFields(names, snippetsMap))) {
             if (PROTECTED_ROOT_KEYS.has(key) || key in config) continue;
 
             (config as Record<string, unknown>)[key] = value;
-        }
-    }
-
-    private replaceSnippetsInArray(
-        array: RoutingRule[] | BalancingRule[] | undefined,
-        snippetsMap: Map<string, unknown>,
-    ): void {
-        if (!array) return;
-
-        for (let i = array.length - 1; i >= 0; i--) {
-            const item = array[i];
-            if (!item.snippet) continue;
-
-            const snippet = snippetsMap.get(item.snippet as string);
-
-            if (snippet) {
-                if (Array.isArray(snippet)) {
-                    array.splice(i, 1, ...snippet);
-                } else {
-                    array[i] = snippet as Record<string, unknown>;
-                }
-            } else {
-                array.splice(i, 1);
-            }
         }
     }
 

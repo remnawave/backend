@@ -1,11 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import {
+    collectClientXraySnippetNames,
+    expandClientXraySnippets,
+} from '@common/helpers/xray-config/snippet-expansion';
 import { isNonEmptyObject } from '@common/utils';
 import type {
     TRemnawaveInjectorSelectFrom,
     TRemnawaveInjectorSelector,
 } from '@libs/contracts/models';
 
+import { ClientXraySnippetsService } from '../client-xray-snippets.service';
 import { applyHostMapper, IHostMapperContext } from '../host-mapper';
 import { ResolvedProxyConfig } from '../resolve-proxy/interfaces';
 import { SubscriptionTemplateService } from '../subscription-template.service';
@@ -197,7 +202,10 @@ function buildRealitySettings(host: ResolvedProxyConfig): Record<string, unknown
 export class XrayJsonGeneratorService {
     private readonly logger = new Logger(XrayJsonGeneratorService.name);
 
-    constructor(private readonly subscriptionTemplateService: SubscriptionTemplateService) {}
+    constructor(
+        private readonly subscriptionTemplateService: SubscriptionTemplateService,
+        private readonly clientXraySnippets: ClientXraySnippetsService,
+    ) {}
 
     public async generateConfig(params: IGenerateConfigParams): Promise<string> {
         const {
@@ -214,17 +222,33 @@ export class XrayJsonGeneratorService {
                 overrideTemplateName,
             )) as unknown as XrayJsonConfig;
 
-            const configs: XrayJsonConfig[] = [];
-
+            const selectedTemplates: [ResolvedProxyConfig, XrayJsonConfig][] = [];
             for (const host of hosts) {
                 if (host.metadata.isHidden) continue;
                 if (host.metadata.excludeFromSubscriptionTypes.includes('XRAY_JSON')) continue;
 
-                const baseTemplate = ignoreHostXrayJsonTemplate
-                    ? templateContent
-                    : ((host.clientOverrides.xrayJsonTemplate as XrayJsonConfig) ??
-                      templateContent);
+                selectedTemplates.push([
+                    host,
+                    ignoreHostXrayJsonTemplate
+                        ? templateContent
+                        : ((host.clientOverrides.xrayJsonTemplate as XrayJsonConfig) ??
+                          templateContent),
+                ]);
+            }
 
+            const templates = new Set(selectedTemplates.map(([, template]) => template));
+            const names = new Set([...templates].flatMap(collectClientXraySnippetNames));
+            const snippets = await this.clientXraySnippets.findByNames([...names]);
+            const expandedTemplates = new Map(
+                [...templates].map((template) => [
+                    template,
+                    expandClientXraySnippets(template, snippets),
+                ]),
+            );
+
+            const configs: XrayJsonConfig[] = [];
+            for (const [host, template] of selectedTemplates) {
+                const baseTemplate = expandedTemplates.get(template) ?? template;
                 if (baseTemplate.remnawave) {
                     const injected = this.applyRemnawaveInjector(
                         baseTemplate,
