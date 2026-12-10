@@ -87,7 +87,7 @@ export class SubscriptionsController {
         return {
             response: new AllSubscriptionsResponseModel({
                 total: data.total,
-                subscriptions: data.subscriptions.map((item) => new SubscriptionRawResponse(item)),
+                subscriptions: data.subscriptions.map((item) => new SubscriptionRawResponse(item, 'none')),
             }),
         };
     }

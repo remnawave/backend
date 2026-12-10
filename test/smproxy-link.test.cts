@@ -33,3 +33,45 @@ test('encryption is opt-in and invalid choices never downgrade', () => {
     assert.match(selectSmproxyImportLink(url, 'crypt2'), /^smproxy:\/\/crypt2\//);
     assert.throws(() => selectSmproxyImportLink(url, 'crypt1'));
 });
+
+import { optionalSmproxyImportLink } from '../src/common/helpers/smproxy-link.js';
+import { SubscriptionRawResponse } from '../src/modules/subscription/models/subscription-raw.response.model.js';
+
+test('optional encoding cannot break existing response; wrapping encrypts once', () => {
+    const make = (url:string) => ({isFound:true,user:{} as any,links:['unchanged'],ssConfLinks:{},subscriptionUrl:url});
+    for (const url of ['https://user:pass@example.com/sub','https://example.com/'+'x'.repeat(8192),'/relative','https://[bad']) {
+        const response = new SubscriptionRawResponse(make(url), 'crypt2');
+        assert.equal(response.smproxyUrl, undefined);
+        assert.equal(response.subscriptionUrl, url);
+        assert.deepEqual(response.links, ['unchanged']);
+    }
+    const plain = new SubscriptionRawResponse(make('https://example.com/sub'));
+    assert.equal(plain.smproxyUrl, undefined);
+    const encrypted = new SubscriptionRawResponse(plain, 'crypt2');
+    assert.match(encrypted.smproxyUrl!, /^smproxy:\/\/crypt2\//);
+    const crypto = require('node:crypto');
+    const originalEncrypt = crypto.publicEncrypt;
+    crypto.publicEncrypt = () => { throw new Error('fixture crypto failure'); };
+    try {
+        assert.equal(new SubscriptionRawResponse(encrypted).smproxyUrl, encrypted.smproxyUrl);
+        assert.equal(new SubscriptionRawResponse(encrypted, 'crypt2').smproxyUrl, encrypted.smproxyUrl);
+        assert.equal(new SubscriptionRawResponse(encrypted, 'none').smproxyUrl, 'smproxy://add/https://example.com/sub');
+        const failed = new SubscriptionRawResponse(make('https://example.com/another'), 'crypt2');
+        assert.equal(failed.smproxyUrl, undefined);
+        assert.equal(failed.subscriptionUrl, 'https://example.com/another');
+        encrypted.subscriptionUrl = 'https://example.com/changed';
+        assert.equal(new SubscriptionRawResponse(encrypted, 'crypt2').smproxyUrl, undefined);
+    } finally { crypto.publicEncrypt = originalEncrypt; }
+    assert.equal(optionalSmproxyImportLink('https://user:pass@example.com/sub', 'crypt2'), undefined);
+});
+
+import { GetSubscriptionsCommand } from '../libs/contract/commands/subscriptions/get-subscriptions.command.js';
+import { SubscriptionInfoSchema } from '../libs/contract/models/subscription-info.schema.js';
+test('individual and list contracts retain optional import URL', () => {
+    const user = {shortUuid:'test',daysLeft:1,trafficUsed:'0',trafficLimit:'1 GB',lifetimeTrafficUsed:'0',trafficUsedBytes:'0',trafficLimitBytes:'100',lifetimeTrafficUsedBytes:'0',username:'test',expiresAt:'2030-01-01T00:00:00.000Z',isActive:true,userStatus:'ACTIVE',trafficLimitStrategy:'NO_RESET'};
+    const data = {isFound:true,user,links:[],ssConfLinks:{},subscriptionUrl:'https://example.com/sub',smproxyUrl:'smproxy://add/https://example.com/sub'};
+    assert.equal(SubscriptionInfoSchema.parse(data).smproxyUrl,data.smproxyUrl);
+    assert.equal(GetSubscriptionsCommand.ResponseSchema.parse({response:{subscriptions:[data],total:1}}).response.subscriptions[0].smproxyUrl,data.smproxyUrl);
+    const {smproxyUrl,...without}=data;
+    assert.equal(SubscriptionInfoSchema.parse(without).smproxyUrl,undefined);
+});

@@ -44,3 +44,20 @@ export function selectSmproxyImportLink(url: string, encryption: string = 'none'
     if (encryption === 'crypt2') return createSmproxyLink(url);
     return 'smproxy://add/' + url;
 }
+
+// Import URLs are optional metadata: an unsupported URL or encoder failure must
+// never break the original subscription response. Never fall back to plaintext
+// when the caller explicitly requested crypt2.
+export function optionalSmproxyImportLink(url: string, encryption: string): string | undefined {
+    if (encryption !== 'none' && encryption !== 'crypt2') {
+        throw new Error('Unsupported SMProxy import encryption');
+    }
+    try {
+        if (typeof url !== 'string' || Buffer.byteLength(url, 'utf8') > 8192 || /[\x00-\x20\x7f]/.test(url)) return undefined;
+        const parsed = new URL(url);
+        if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) return undefined;
+        return selectSmproxyImportLink(url, encryption);
+    } catch {
+        return undefined;
+    }
+}

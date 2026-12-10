@@ -30,8 +30,7 @@ Specification/public key: https://docs.smproxy.io/en/dev-docs/deep-links-smproxy
 ## Focused regression tests
 
 ```sh
-npx tsc --module commonjs --target es2022 --skipLibCheck --esModuleInterop --types node --outDir /tmp/remna-smproxy-test test/smproxy-link.test.cts
-node --test /tmp/remna-smproxy-test/test/smproxy-link.test.cjs
+node --test test/run-smproxy.cjs
 ```
 
 Use the project dependencies. Tests use a temporary RSA key; no client private key or user subscription is required. Full database/API integration testing is separate.
@@ -60,3 +59,16 @@ SMProxy to this backend cannot change a different template service's filters.
 ## Encryption selection (default: none)
 
 Public and protected individual subscription-info endpoints accept `?smproxyEncryption=none|crypt2`. Omitted means plain import; only crypt2 generates an encrypted link. Unknown choices return HTTP400. Bulk listing stays plain. A subscription-page frontend can expose this as an unchecked “Encrypt import link” option and request crypt2 only after selection; this backend PR does not add that frontend widget.
+
+## Optional metadata failure isolation
+
+If an import URL cannot be represented (credentials in URL, oversized/malformed
+URL, or cryptographic failure), omit the optional SMProxy field/button. The original
+subscription URL/body/data remains unchanged. An explicit crypt2 selection never
+falls back to a plain link. This limitation affects only optional import metadata.
+
+Service DTO construction has no encoding side effects. Individual endpoints apply
+the explicit selection at the response boundary; list responses choose plain.
+Wrapping a response preserves its import link without generating another RSA key
+wrap. Cached metadata is reused only for the same source URL and selection.
+Both individual and list API schemas include the optional field.
