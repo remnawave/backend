@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { load } from 'js-yaml';
 
@@ -27,7 +29,6 @@ import { SubscriptionTemplateEntity } from './entities/subscription-template.ent
 import { BaseTemplateResponseModel } from './models/base-template.response.model';
 import { GetSubscriptionTemplatesResponseModel } from './models/get-templates.response.model';
 import {
-    computeNextSyncAt,
     isValidRemoteUpdateIntervalMinutes,
     RemoteTemplateSyncService,
     validateAndNormalizeRemoteTemplateUrl,
@@ -175,9 +176,8 @@ export class SubscriptionTemplateService {
                 }
             }
 
-            const remotePatch: Partial<SubscriptionTemplateEntity> & {
-                incrementRemoteRevision?: boolean;
-            } = {};
+            const remotePatch: Prisma.SubscriptionTemplateUpdateManyMutationInput = {};
+            let rescheduleInterval: number | undefined;
 
             if (remoteSource !== undefined && remoteSource !== null) {
                 const urlCheck = validateAndNormalizeRemoteTemplateUrl(remoteSource.url);
@@ -192,28 +192,23 @@ export class SubscriptionTemplateService {
                 if (urlChanged) {
                     remotePatch.remoteUrl = urlCheck.originalUrl;
                     remotePatch.remoteUpdateIntervalMinutes = remoteSource.updateIntervalMinutes;
-                    remotePatch.incrementRemoteRevision = true;
+                    remotePatch.remoteRevision = { increment: 1 };
                     remotePatch.remoteStatus = REMOTE_TEMPLATE_SYNC_STATUS.PENDING;
                     remotePatch.remoteNextSyncAt = new Date();
                     remotePatch.remoteEtag = null;
                     remotePatch.remoteLastModified = null;
+                    remotePatch.remoteValidatorUrl = null;
                     remotePatch.remoteContentSha256 = null;
                     remotePatch.remoteLastError = null;
                     remotePatch.remoteFailureCount = 0;
                 } else if (intervalChanged) {
                     remotePatch.remoteUpdateIntervalMinutes = remoteSource.updateIntervalMinutes;
-                    remotePatch.remoteNextSyncAt = template.remoteLastCheckedAt
-                        ? computeNextSyncAt(
-                              template.remoteLastCheckedAt,
-                              remoteSource.updateIntervalMinutes,
-                              { jitterRatio: 0 },
-                          )
-                        : new Date();
+                    rescheduleInterval = remoteSource.updateIntervalMinutes;
                 }
             } else if (remoteSource === null && template.remoteUrl !== null) {
                 remotePatch.remoteUrl = null;
                 remotePatch.remoteUpdateIntervalMinutes = null;
-                remotePatch.incrementRemoteRevision = true;
+                remotePatch.remoteRevision = { increment: 1 };
                 remotePatch.remoteStatus = null;
                 remotePatch.remoteLastCheckedAt = null;
                 remotePatch.remoteLastSyncedAt = null;
@@ -221,29 +216,37 @@ export class SubscriptionTemplateService {
                 remotePatch.remoteNextSyncAt = null;
                 remotePatch.remoteEtag = null;
                 remotePatch.remoteLastModified = null;
+                remotePatch.remoteValidatorUrl = null;
                 remotePatch.remoteContentSha256 = null;
                 remotePatch.remoteLastError = null;
                 remotePatch.remoteFailureCount = 0;
             }
 
             const isRenamed = Boolean(name && name !== template.name);
-            const externalSquadUuids = isRenamed
-                ? await this.subscriptionTemplateRepository.findExternalSquadUuidsByTemplateUuid(
-                      template.uuid,
-                  )
-                : [];
-
-            const updatedTemplate = await this.subscriptionTemplateRepository.update({
-                uuid: template.uuid,
-                name: name ?? undefined,
-                templateJson: templateJson ?? undefined,
-                templateYaml: encodedTemplateYaml
-                    ? Buffer.from(encodedTemplateYaml, 'base64').toString('utf8')
-                    : undefined,
-                ...remotePatch,
-            });
+            const updatedTemplate =
+                await this.subscriptionTemplateRepository.updateAdminIfUnchanged(
+                    template.uuid,
+                    template.adminRevision,
+                    {
+                        name: name ?? undefined,
+                        templateJson: templateJson as Prisma.InputJsonValue | undefined,
+                        templateYaml: encodedTemplateYaml
+                            ? Buffer.from(encodedTemplateYaml, 'base64').toString('utf8')
+                            : undefined,
+                        ...remotePatch,
+                    },
+                    rescheduleInterval,
+                );
+            if (!updatedTemplate) {
+                return fail(ERRORS.SUBSCRIPTION_TEMPLATE_UPDATE_CONFLICT);
+            }
 
             if (isRenamed || templateJson !== undefined || encodedTemplateYaml !== undefined) {
+                const externalSquadUuids = isRenamed
+                    ? await this.subscriptionTemplateRepository.findExternalSquadUuidsByTemplateUuid(
+                          template.uuid,
+                      )
+                    : [];
                 await this.cacheService.invalidateTemplateCaches({
                     uuid: template.uuid,
                     templateType: template.templateType,
@@ -254,12 +257,15 @@ export class SubscriptionTemplateService {
 
             return ok(new BaseTemplateResponseModel(updatedTemplate));
         } catch (error) {
-            this.logger.error(error);
+            this.logger.error(
+                `Failed to update subscription template ${uuid}` +
+                    (error instanceof PrismaClientKnownRequestError ? ` (${error.code})` : ''),
+            );
 
             if (
                 error instanceof PrismaClientKnownRequestError &&
                 error.code === 'P2002' &&
-                error.meta?.modelName === 'SubscriptionTemplates' &&
+                error.meta?.modelName === 'SubscriptionTemplate' &&
                 Array.isArray(error.meta.target)
             ) {
                 const fields = error.meta.target as string[];
@@ -301,11 +307,13 @@ export class SubscriptionTemplateService {
             }
 
             const externalSquadUuids =
-                await this.subscriptionTemplateRepository.findExternalSquadUuidsByTemplateUuid(
+                await this.subscriptionTemplateRepository.deleteAdminIfUnchanged(
                     uuid,
+                    template.adminRevision,
                 );
-
-            await this.subscriptionTemplateRepository.deleteByUUID(uuid);
+            if (!externalSquadUuids) {
+                return fail(ERRORS.SUBSCRIPTION_TEMPLATE_UPDATE_CONFLICT);
+            }
 
             await this.cacheService.invalidateTemplateCaches({
                 uuid: template.uuid,
@@ -370,7 +378,7 @@ export class SubscriptionTemplateService {
             if (
                 error instanceof PrismaClientKnownRequestError &&
                 error.code === 'P2002' &&
-                error.meta?.modelName === 'SubscriptionTemplates' &&
+                error.meta?.modelName === 'SubscriptionTemplate' &&
                 Array.isArray(error.meta.target)
             ) {
                 const fields = error.meta.target as string[];

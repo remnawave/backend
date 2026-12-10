@@ -154,12 +154,17 @@ describe('validateAndNormalizeRemoteTemplateUrl', () => {
         }
     });
 
-    it('sanitizes query parameters and credentials when formatting URLs for logs', () => {
+    it('rejects a URL that exceeds the storage limit after normalization', () => {
+        const url = `https://example.com/${'é'.repeat(350)}`;
+        assert.equal(validateAndNormalizeRemoteTemplateUrl(url).ok, false);
+    });
+
+    it('omits credentials, paths, parameters and fragments from URLs in logs', () => {
         assert.equal(
             sanitizeUrlForLog(
                 'https://user:pass@example.com/path/template.json?secret=abc123#frag',
             ),
-            'https://example.com/path/template.json',
+            'https://example.com',
         );
         assert.equal(sanitizeUrlForLog('not-a-url'), '[invalid-url]');
     });

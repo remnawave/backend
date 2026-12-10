@@ -334,6 +334,8 @@ model SubscriptionTemplate {
   templateYaml String?  @map("template_yaml")
   templateJson Json?    @map("template_json")
 
+  adminRevision Int @default(0) @map("admin_revision")
+
   remoteUrl                   String?   @map("remote_url") @db.VarChar(2048)
   remoteUpdateIntervalMinutes Int?      @map("remote_update_interval_minutes")
   remoteRevision              Int       @default(0) @map("remote_revision")
@@ -344,6 +346,7 @@ model SubscriptionTemplate {
   remoteNextSyncAt            DateTime? @map("remote_next_sync_at")
   remoteEtag                  String?   @map("remote_etag") @db.VarChar(512)
   remoteLastModified          String?   @map("remote_last_modified") @db.VarChar(128)
+  remoteValidatorUrl          String?   @map("remote_validator_url") @db.VarChar(2048)
   remoteContentSha256         String?   @map("remote_content_sha256") @db.VarChar(64)
   remoteLastError             String?   @map("remote_last_error") @db.Text
   remoteFailureCount          Int       @default(0) @map("remote_failure_count")

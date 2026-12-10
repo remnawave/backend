@@ -2,7 +2,7 @@ import { CONTROLLERS_INFO, SUBSCRIPTION_TEMPLATE_CONTROLLER } from '@contract/ap
 import { ROLE } from '@contract/constants';
 
 import { Body, Controller, HttpStatus, Param, UseFilters, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiConflictResponse, ApiTags } from '@nestjs/swagger';
 
 import { Endpoint } from '@common/decorators/base-endpoint';
 import { Roles } from '@common/decorators/roles/roles';
@@ -87,7 +87,6 @@ export class SubscriptionTemplateController {
         };
     }
 
-
     @Endpoint({
         command: GetSubscriptionTemplatesCommand,
         httpCode: HttpStatus.OK,
@@ -120,6 +119,7 @@ export class SubscriptionTemplateController {
         command: UpdateSubscriptionTemplateCommand,
         httpCode: HttpStatus.OK,
     })
+    @ApiConflictResponse({ description: 'Subscription template changed during the request' })
     async updateTemplate(@Body() body: UpdateTemplateBodyDto): Promise<UpdateTemplateResponseDto> {
         const result = await this.subscriptionTemplateService.updateTemplate(
             body.uuid,
@@ -153,6 +153,7 @@ export class SubscriptionTemplateController {
         command: DeleteSubscriptionTemplateCommand,
         httpCode: HttpStatus.NO_CONTENT,
     })
+    @ApiConflictResponse({ description: 'Subscription template changed during the request' })
     async deleteTemplate(@Param() param: DeleteSubscriptionTemplateParamDto) {
         const result = await this.subscriptionTemplateService.deleteTemplate(param.uuid);
 
@@ -194,5 +195,4 @@ export class SubscriptionTemplateController {
             response: data,
         };
     }
-
 }

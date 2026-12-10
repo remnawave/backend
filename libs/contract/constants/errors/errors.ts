@@ -1335,4 +1335,9 @@ export const ERRORS = {
         message: 'Failed to synchronize remote subscription template',
         httpCode: 500,
     },
+    SUBSCRIPTION_TEMPLATE_UPDATE_CONFLICT: {
+        code: 'A266',
+        message: 'Subscription template changed during this request. Reload and try again.',
+        httpCode: 409,
+    },
 } as const;

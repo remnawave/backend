@@ -373,10 +373,12 @@ describe('SecureRemoteFetcherService', () => {
             },
         });
 
-        const res304 = await fetcher304.fetch('https://example.com/config.json', {
+        const conditionalOptions = {
+            validatorUrl: 'https://example.com/config.json',
             etag: '"v1"',
             lastModified: 'Wed, 01 Jan 2025 00:00:00 GMT',
-        });
+        };
+        const res304 = await fetcher304.fetch(conditionalOptions.validatorUrl, conditionalOptions);
         assert.equal(sentHeaders['If-None-Match'], '"v1"');
         assert.equal(sentHeaders['If-Modified-Since'], 'Wed, 01 Jan 2025 00:00:00 GMT');
         assert.deepEqual(res304, {
@@ -408,7 +410,116 @@ describe('SecureRemoteFetcherService', () => {
         }
     });
 
-    it('handles valid gzip/deflate/br decompression, caps Last-Modified at 128 chars, supports >512-char Location redirects, and strips cross-origin conditionals', async () => {
+    for (const [label, target, sameResource] of [
+        ['stable same-origin', 'https://example.com/v1.json?revision=1', true],
+        ['stable cross-origin', 'https://cdn.example.net/v1.json', true],
+        ['changed same-origin', 'https://example.com/v2.json', false],
+        ['changed cross-origin', 'https://cdn.example.net/v2.json', false],
+        ['changed query', 'https://example.com/v1.json?revision=2', false],
+    ] as const) {
+        it(`scopes validators to the effective URL for a ${label} redirect`, async () => {
+            const start = 'https://example.com/latest.json';
+            const validatorUrl = sameResource ? target : 'https://example.com/v1.json?revision=1';
+            const seen: Array<string | undefined> = [];
+            const fetcher = createStubbedFetcher({
+                httpsRequest: (opts, cb) => {
+                    const etag = (opts.headers as Record<string, string>)['If-None-Match'];
+                    seen.push(etag);
+                    const req = new MockClientRequest();
+                    queueMicrotask(() => {
+                        const res =
+                            seen.length === 1
+                                ? new MockIncomingMessage(302, { location: target })
+                                : new MockIncomingMessage(etag === '"shared"' ? 304 : 200, {
+                                      etag: '"shared"',
+                                  });
+                        cb(res as unknown as IncomingMessage);
+                        res.end('{"marker":"new content"}');
+                    });
+                    return req as unknown as ClientRequest;
+                },
+            });
+
+            const response = await fetcher.fetch(start, { validatorUrl, etag: '"shared"' });
+            assert.deepEqual(seen, [undefined, sameResource ? '"shared"' : undefined]);
+            assert.ok(response.ok);
+            assert.equal(response.status, sameResource ? 304 : 200);
+            assert.equal(response.finalUrl, target);
+            if (response.status === 200)
+                assert.equal(response.bodyText, '{"marker":"new content"}');
+        });
+    }
+
+    it('accepts 304 with Last-Modified alone and rejects 304 without a sent validator', async () => {
+        const url = 'https://example.com/template.json';
+        const modified = 'Wed, 01 Jan 2025 00:00:00 GMT';
+        const headers: Array<Record<string, string>> = [];
+        const fetcher = createStubbedFetcher({
+            httpsRequest: (opts, cb) => {
+                headers.push(opts.headers as Record<string, string>);
+                const req = new MockClientRequest();
+                queueMicrotask(() =>
+                    cb(new MockIncomingMessage(304) as unknown as IncomingMessage),
+                );
+                return req as unknown as ClientRequest;
+            },
+        });
+
+        const conditional = await fetcher.fetch(url, { validatorUrl: url, lastModified: modified });
+        assert.ok(conditional.ok);
+        assert.equal(conditional.status, 304);
+        assert.equal(headers[0]['If-Modified-Since'], modified);
+        assert.equal(headers[0]['If-None-Match'], undefined);
+
+        const obsoleteDate = 'Sunday, 06-Nov-94 08:49:37 GMT';
+        const legacyDate = await fetcher.fetch(url, {
+            validatorUrl: url,
+            lastModified: obsoleteDate,
+        });
+        assert.ok(legacyDate.ok);
+        assert.equal(headers[1]['If-Modified-Since'], obsoleteDate);
+
+        const missingIdentity = await fetcher.fetch(url, { etag: '"from-old-database"' });
+        assert.equal(headers[2]['If-None-Match'], undefined);
+        assert.equal(missingIdentity.ok, false);
+
+        const unsolicited = await fetcher.fetch(url, { validatorUrl: url, etag: 'invalid\r\n' });
+        assert.equal(headers[3]['If-None-Match'], undefined);
+        assert.equal(unsolicited.ok, false);
+        if (!unsolicited.ok) assert.equal(unsolicited.httpStatus, 304);
+    });
+
+    it('discards malformed response validators and never sends legacy wildcard validators', async () => {
+        const url = 'https://example.com/template.json';
+        const seen: Array<Record<string, string>> = [];
+        const fetcher = createStubbedFetcher({
+            httpsRequest: (opts, cb) => {
+                seen.push(opts.headers as Record<string, string>);
+                const req = new MockClientRequest();
+                queueMicrotask(() => {
+                    const res = new MockIncomingMessage(200, {
+                        etag: '*',
+                        'last-modified': 'not an HTTP date',
+                    });
+                    cb(res as unknown as IncomingMessage);
+                    res.end('{}');
+                });
+                return req as unknown as ClientRequest;
+            },
+        });
+        const response = await fetcher.fetch(url, {
+            validatorUrl: url,
+            etag: '*',
+            lastModified: 'not an HTTP date',
+        });
+        assert.equal(seen[0]['If-None-Match'], undefined);
+        assert.equal(seen[0]['If-Modified-Since'], undefined);
+        assert.ok(response.ok && response.status === 200);
+        assert.equal(response.etag, null);
+        assert.equal(response.lastModified, null);
+    });
+
+    it('handles valid gzip/deflate/br decompression, discards an oversized Last-Modified, supports >512-char Location redirects, and strips cross-origin conditionals', async () => {
         const payload = JSON.stringify({ outbounds: [{ tag: 'direct', protocol: 'freedom' }] });
 
         for (const [encoding, compressed] of [
@@ -434,7 +545,7 @@ describe('SecureRemoteFetcherService', () => {
             assert.equal(res.ok, true, `Expected ${encoding} decompression to succeed`);
             if (res.ok && res.status === 200) {
                 assert.equal(res.bodyText, payload);
-                assert.equal(res.lastModified?.length, 128);
+                assert.equal(res.lastModified, null);
             }
         }
 
@@ -464,6 +575,7 @@ describe('SecureRemoteFetcherService', () => {
         });
 
         const redirectRes = await redirectFetcher.fetch('https://example.com/start.json', {
+            validatorUrl: 'https://example.com/start.json',
             etag: '"v1"',
             lastModified: 'Wed, 01 Jan 2025 00:00:00 GMT',
         });

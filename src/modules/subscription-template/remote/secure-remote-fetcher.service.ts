@@ -27,6 +27,9 @@ export const DEFAULT_REMOTE_MAX_REDIRECTS = 3;
 const MAX_ETAG_HEADER_LENGTH = 512;
 const MAX_LAST_MODIFIED_HEADER_LENGTH = 128;
 const MAX_LOCATION_HEADER_LENGTH = 2049;
+const ENTITY_TAG = /^(?:W\/)?"[!#-~]*"$/;
+const OBSOLETE_HTTP_DATE =
+    /^(?:[A-Za-z]+, [0-9]{2}-[A-Za-z]{3}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT|[A-Za-z]{3} [A-Za-z]{3} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4})$/;
 
 export type DnsLookupAllFn = (
     hostname: string,
@@ -56,6 +59,12 @@ export type RemoteFetchFailureCode =
     | 'REDIRECT_ERROR'
     | 'SIZE_LIMIT_EXCEEDED'
     | 'NETWORK_ERROR';
+
+export interface RemoteFetchValidators {
+    validatorUrl?: string | null;
+    etag?: string | null;
+    lastModified?: string | null;
+}
 
 export type RemoteFetchResult =
     | {
@@ -105,6 +114,29 @@ function isPrintableAscii(value: string): boolean {
     return true;
 }
 
+function isEntityTag(value: string | null): value is string {
+    return (
+        value !== null &&
+        value.length <= MAX_ETAG_HEADER_LENGTH &&
+        isPrintableAscii(value) &&
+        ENTITY_TAG.test(value)
+    );
+}
+
+function isHttpDate(value: string | null): value is string {
+    if (
+        value === null ||
+        value.length > MAX_LAST_MODIFIED_HEADER_LENGTH ||
+        !isPrintableAscii(value)
+    )
+        return false;
+    const date = new Date(value);
+    return (
+        Number.isFinite(date.getTime()) &&
+        (date.toUTCString() === value || OBSOLETE_HTTP_DATE.test(value))
+    );
+}
+
 function pickHeaderString(
     value: string | string[] | undefined,
     maxLength: number,
@@ -117,10 +149,14 @@ function pickHeaderString(
               ? value[0]
               : null;
     const trimmed = raw?.trim();
-    if (!trimmed || (requirePrintableAscii && !isPrintableAscii(trimmed))) {
+    if (
+        !trimmed ||
+        trimmed.length > maxLength ||
+        (requirePrintableAscii && !isPrintableAscii(trimmed))
+    ) {
         return null;
     }
-    return trimmed.slice(0, maxLength);
+    return trimmed;
 }
 
 function classifyNetworkError(err: unknown): { code: RemoteFetchFailureCode; message: string } {
@@ -237,12 +273,11 @@ export class SecureRemoteFetcherService {
 
     public async fetch(
         targetUrl: string,
-        options?: { etag?: string | null; lastModified?: string | null },
+        options?: RemoteFetchValidators,
     ): Promise<RemoteFetchResult> {
         const deadlineAt = Date.now() + this.timeoutMs;
         const visitedUrls = new Set<string>();
         let currentUrl = targetUrl;
-        let initialOrigin: string | null = null;
 
         for (let hop = 0; hop <= this.maxRedirects; hop += 1) {
             const remainingMs = deadlineAt - Date.now();
@@ -264,7 +299,6 @@ export class SecureRemoteFetcherService {
             visitedUrls.add(validatedUrl.fetchUrl);
 
             const parsed = new URL(validatedUrl.fetchUrl);
-            initialOrigin ??= parsed.origin;
             const bareHost = stripBracketsAndTrailingDots(parsed.hostname);
 
             let validatedAddresses: LookupAddress[];
@@ -278,7 +312,7 @@ export class SecureRemoteFetcherService {
                 return failFetch(code, message);
             }
 
-            const sendConditionals = parsed.origin === initialOrigin;
+            const sendConditionals = validatedUrl.fetchUrl === options?.validatorUrl;
             const hopResult = await this.performSingleHop(parsed, bareHost, validatedAddresses, {
                 deadlineAt,
                 etag: sendConditionals ? (options?.etag ?? null) : null,
@@ -436,8 +470,8 @@ export class SecureRemoteFetcherService {
                 'Accept-Encoding': 'gzip, deflate, br',
                 Connection: 'close',
             };
-            if (opts.etag && isPrintableAscii(opts.etag)) headers['If-None-Match'] = opts.etag;
-            if (opts.lastModified && isPrintableAscii(opts.lastModified)) {
+            if (isEntityTag(opts.etag)) headers['If-None-Match'] = opts.etag;
+            if (isHttpDate(opts.lastModified)) {
                 headers['If-Modified-Since'] = opts.lastModified;
             }
 
@@ -479,19 +513,34 @@ export class SecureRemoteFetcherService {
                             return;
                         }
 
-                        const etag = pickHeaderString(
+                        const etagHeader = pickHeaderString(
                             res.headers.etag,
                             MAX_ETAG_HEADER_LENGTH,
                             true,
                         );
-                        const lastModified = pickHeaderString(
+                        const lastModifiedHeader = pickHeaderString(
                             res.headers['last-modified'],
                             MAX_LAST_MODIFIED_HEADER_LENGTH,
                             true,
                         );
 
+                        const etag = isEntityTag(etagHeader) ? etagHeader : null;
+                        const lastModified = isHttpDate(lastModifiedHeader)
+                            ? lastModifiedHeader
+                            : null;
+
                         if (statusCode === 304) {
                             res.resume();
+                            if (!headers['If-None-Match'] && !headers['If-Modified-Since']) {
+                                finishDone(
+                                    failFetch(
+                                        'HTTP_ERROR',
+                                        'Remote server returned HTTP 304 without a conditional request',
+                                        304,
+                                    ),
+                                );
+                                return;
+                            }
                             finishDone({
                                 ok: true,
                                 status: 304,

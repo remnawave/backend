@@ -207,7 +207,7 @@ export function validateXrayJsonTemplate(input: unknown): XrayJsonValidationResu
                     return failValidation(`Outbound at index ${i} has an invalid empty "tag"`);
                 }
                 if (declaredOutboundTags.has(outbound.tag)) {
-                    return failValidation(`Duplicate outbound tag "${outbound.tag}"`);
+                    return failValidation(`Duplicate outbound tag at index ${i}`);
                 }
                 declaredOutboundTags.add(outbound.tag);
             }
@@ -240,7 +240,7 @@ export function validateXrayJsonTemplate(input: unknown): XrayJsonValidationResu
                     return failValidation(`Balancer at index ${i} must be an object with a "tag"`);
                 }
                 if (balancerTags.has(balancer.tag)) {
-                    return failValidation(`Duplicate balancer tag "${balancer.tag}"`);
+                    return failValidation(`Duplicate balancer tag at index ${i}`);
                 }
                 if (
                     !Array.isArray(balancer.selector) ||
@@ -248,18 +248,18 @@ export function validateXrayJsonTemplate(input: unknown): XrayJsonValidationResu
                     !balancer.selector.every(isNonEmptyString)
                 ) {
                     return failValidation(
-                        `Balancer "${balancer.tag}" must define a non-empty string array "selector"`,
+                        `Balancer at index ${i} must define a non-empty string array "selector"`,
                     );
                 }
                 if (balancer.fallbackTag !== undefined) {
                     if (!isNonEmptyString(balancer.fallbackTag)) {
                         return failValidation(
-                            `Balancer "${balancer.tag}" has an invalid "fallbackTag"`,
+                            `Balancer at index ${i} has an invalid "fallbackTag"`,
                         );
                     }
                     if (!knownOutboundTags.has(balancer.fallbackTag)) {
                         return failValidation(
-                            `Balancer "${balancer.tag}" references unknown fallbackTag "${balancer.fallbackTag}"`,
+                            `Balancer at index ${i} references an unknown fallbackTag`,
                         );
                     }
                 }
@@ -267,7 +267,7 @@ export function validateXrayJsonTemplate(input: unknown): XrayJsonValidationResu
                 for (const prefix of balancer.selector) {
                     if (!allTags.some((tag) => tag.startsWith(prefix))) {
                         return failValidation(
-                            `Balancer "${balancer.tag}" selector "${prefix}" does not match any outbound tag`,
+                            `A selector in the balancer at index ${i} does not match any outbound tag`,
                         );
                     }
                 }

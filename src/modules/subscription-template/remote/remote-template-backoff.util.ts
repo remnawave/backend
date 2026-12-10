@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 
-import { REMOTE_TEMPLATE_UPDATE_INTERVAL_MINUTES } from '@libs/contracts/constants';
+import {
+    REMOTE_TEMPLATE_SYNC_STATUS,
+    REMOTE_TEMPLATE_UPDATE_INTERVAL_MINUTES,
+} from '@libs/contracts/constants';
 
 const DEFAULT_JITTER_RATIO = 0.05;
 const BASE_BACKOFF_MINUTES = 5;
@@ -68,6 +71,29 @@ export function computeFailureBackoffNextSyncAt(
     const delayMinutes = Math.min(rawMinutes, capMinutes);
     const delayMs = applyJitterMs(delayMinutes * 60_000, options);
     return new Date(now.getTime() + delayMs);
+}
+
+export function computeIntervalEditNextSyncAt(
+    row: {
+        remoteStatus: string | null;
+        remoteLastCheckedAt: Date | null;
+        remoteFailureCount: number;
+    },
+    intervalMinutes: number,
+): Date {
+    if (!row.remoteLastCheckedAt || row.remoteStatus === REMOTE_TEMPLATE_SYNC_STATUS.PENDING) {
+        return new Date();
+    }
+
+    const noJitter = { jitterRatio: 0 };
+    return row.remoteStatus === REMOTE_TEMPLATE_SYNC_STATUS.FAILED
+        ? computeFailureBackoffNextSyncAt(
+              row.remoteLastCheckedAt,
+              intervalMinutes,
+              row.remoteFailureCount,
+              noJitter,
+          )
+        : computeNextSyncAt(row.remoteLastCheckedAt, intervalMinutes, noJitter);
 }
 
 function canonicalizeJsonValue(value: unknown): unknown {

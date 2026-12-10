@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 
+import { errorHandler } from '@common/helpers/error-handler.helper';
 import {
     CACHE_KEYS,
     ERRORS,
     REMOTE_TEMPLATE_SYNC_STATUS,
+    REMOTE_TEMPLATE_UPDATE_INTERVAL_MINUTES,
     SUBSCRIPTION_TEMPLATE_TYPE,
     TSubscriptionTemplateType,
 } from '@libs/contracts/constants';
@@ -21,6 +23,7 @@ import {
 import { SubscriptionTemplateEntity } from '@modules/subscription-template/entities/subscription-template.entity';
 import { XrayJsonGeneratorService } from '@modules/subscription-template/generators/xray-json.generator.service';
 import {
+    computeIntervalEditNextSyncAt,
     RemoteFetchResult,
     RemoteTemplateSyncService,
     SecureRemoteFetcherService,
@@ -56,6 +59,7 @@ class InMemoryTemplateRepository {
             tags: partial.tags ?? [],
             templateJson: partial.templateJson ?? null,
             templateYaml: partial.templateYaml ?? null,
+            adminRevision: partial.adminRevision ?? 0,
             remoteUrl: partial.remoteUrl ?? null,
             remoteUpdateIntervalMinutes: partial.remoteUpdateIntervalMinutes ?? null,
             remoteRevision: partial.remoteRevision ?? 0,
@@ -66,6 +70,7 @@ class InMemoryTemplateRepository {
             remoteNextSyncAt: partial.remoteNextSyncAt ?? null,
             remoteEtag: partial.remoteEtag ?? null,
             remoteLastModified: partial.remoteLastModified ?? null,
+            remoteValidatorUrl: partial.remoteValidatorUrl ?? null,
             remoteContentSha256: partial.remoteContentSha256 ?? null,
             remoteLastError: partial.remoteLastError ?? null,
             remoteFailureCount: partial.remoteFailureCount ?? 0,
@@ -117,6 +122,35 @@ class InMemoryTemplateRepository {
         });
         this.rows.set(partial.uuid, updated);
         return new SubscriptionTemplateEntity({ ...updated });
+    }
+
+    async updateAdminIfUnchanged(
+        uuid: string,
+        expectedAdminRevision: number,
+        data: Parameters<SubscriptionTemplateRepository['updateAdminIfUnchanged']>[2],
+        rescheduleInterval?: number,
+    ) {
+        const row = this.rows.get(uuid);
+        if (!row || row.adminRevision !== expectedAdminRevision) return null;
+        const { remoteRevision, ...patch } = data;
+        return this.update({
+            ...(patch as Partial<SubscriptionTemplateEntity>),
+            uuid,
+            adminRevision: row.adminRevision + 1,
+            incrementRemoteRevision: remoteRevision !== undefined,
+            ...(rescheduleInterval !== undefined &&
+            row.remoteStatus !== REMOTE_TEMPLATE_SYNC_STATUS.SYNCING
+                ? { remoteNextSyncAt: computeIntervalEditNextSyncAt(row, rescheduleInterval) }
+                : {}),
+        });
+    }
+
+    async deleteAdminIfUnchanged(uuid: string, expectedAdminRevision: number) {
+        const row = this.rows.get(uuid);
+        if (!row || row.adminRevision !== expectedAdminRevision) return null;
+        const externalSquadUuids = this.squadLinks.get(uuid) ?? [];
+        this.rows.delete(uuid);
+        return externalSquadUuids;
     }
 
     async reorderMany(items: Array<{ uuid: string; viewPosition: number }>) {
@@ -178,6 +212,7 @@ class InMemoryTemplateRepository {
                   remoteStatus?: string;
                   remoteLastCheckedAt?: Date;
                   OR?: Array<{ remoteLastCheckedAt?: { lte?: Date } }>;
+                  AND?: { OR: Array<{ remoteNextSyncAt?: { lte?: Date } }> };
               }
             | undefined;
         if (extra?.remoteStatus !== undefined && row.remoteStatus !== extra.remoteStatus) {
@@ -196,6 +231,16 @@ class InMemoryTemplateRepository {
                 return { updated: false, template: null };
             }
         }
+        const dueBefore = extra?.AND?.OR.find((i) => i.remoteNextSyncAt?.lte)?.remoteNextSyncAt
+            ?.lte;
+        if (
+            dueBefore &&
+            row.remoteStatus !== REMOTE_TEMPLATE_SYNC_STATUS.SYNCING &&
+            row.remoteNextSyncAt &&
+            row.remoteNextSyncAt > dueBefore
+        ) {
+            return { updated: false, template: null };
+        }
         const updated = new SubscriptionTemplateEntity({
             ...row,
             ...Object.fromEntries(
@@ -203,6 +248,14 @@ class InMemoryTemplateRepository {
                     ([, v]) => v !== undefined,
                 ),
             ),
+            ...(params.nextSyncAt
+                ? {
+                      remoteNextSyncAt: params.nextSyncAt(
+                          row.remoteUpdateIntervalMinutes ??
+                              REMOTE_TEMPLATE_UPDATE_INTERVAL_MINUTES.DEFAULT,
+                      ),
+                  }
+                : {}),
             updatedAt: new Date(),
         });
         this.rows.set(params.uuid, updated);
@@ -336,19 +389,37 @@ function createTestHarness(
         syncService,
     );
     const generator = new XrayJsonGeneratorService(templateService);
-    const task = new SyncRemoteTemplatesTask(syncService, cacheService);
+    const task = new SyncRemoteTemplatesTask(syncService);
     return { repo, cache, cacheService, syncService, templateService, generator, task, makeWorker };
 }
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((settle) => {
+        resolve = settle;
+    });
+    return { promise, resolve };
+}
+
+const remoteBody = { outbounds: [{ tag: 'remote-direct', protocol: 'freedom' }] };
+const remoteUrl = 'https://example.com/template.json';
+const remoteResponse: RemoteFetchResult = {
+    ok: true,
+    status: 200,
+    bodyText: JSON.stringify(remoteBody),
+    etag: '"saved"',
+    lastModified: null,
+    finalUrl: remoteUrl,
+};
 
 describe('Remote Subscription Templates integration & regression', () => {
     it('completes full lifecycle: connect, sync DigneZzZ fixture, 304, unchanged 200, failure preserving last-known-good, and generation', async () => {
         let mode: 'dignezzz' | '304' | 'same200' | 'down' | 'invalid-json' = 'dignezzz';
+        const seenSource =
+            'https://raw.githubusercontent.com/DigneZzZ/routing/main/v2ray/config-mobile.json';
         const seenConditionals: Array<{ etag?: string | null; lastModified?: string | null }> = [];
         const h = createTestHarness(async (url, opts) => {
-            assert.equal(
-                url,
-                'https://raw.githubusercontent.com/DigneZzZ/routing/main/v2ray/config-mobile.json',
-            );
+            assert.equal(url, seenSource);
             seenConditionals.push({ etag: opts?.etag, lastModified: opts?.lastModified });
             if (mode === '304') {
                 return {
@@ -374,7 +445,7 @@ describe('Remote Subscription Templates integration & regression', () => {
                     bodyText: '<html>502</html>',
                     etag: '"bad-etag"',
                     lastModified: null,
-                    finalUrl: url,
+                    finalUrl: 'https://example.com/invalid-redirect-target.json',
                 };
             }
             return {
@@ -499,6 +570,8 @@ describe('Remote Subscription Templates integration & regression', () => {
             const afterFails = await h.repo.findByUUID(tpl.uuid);
             assert.equal(afterFails?.remoteEtag, '"etag-1"');
             assert.equal(afterFails?.remoteFailureCount, 2);
+            assert.equal(afterFails?.remoteValidatorUrl, seenSource);
+            assert.deepEqual(afterFails?.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
 
             const duringOutage = JSON.parse(
                 await h.generator.generateConfig({
@@ -513,15 +586,302 @@ describe('Remote Subscription Templates integration & regression', () => {
         }
     });
 
+    it('preserves last-known-good content and keeps remote body values out of sync errors', async () => {
+        const secret = 'https://example.com/template?token=private-value';
+        const h = createTestHarness(async () => ({
+            ...remoteResponse,
+            bodyText: JSON.stringify({
+                outbounds: [
+                    { tag: secret, protocol: 'freedom' },
+                    { tag: secret, protocol: 'freedom' },
+                ],
+            }),
+        }));
+        try {
+            const template = h.repo.seed({
+                name: 'Private error',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: remoteBody,
+                remoteUrl,
+                remoteValidatorUrl: remoteUrl,
+                remoteEtag: '"last-valid"',
+            });
+            const result = await h.templateService.syncRemoteTemplate(template.uuid);
+            assert.ok(result.isOk);
+            assert.match(result.response.remoteStatus?.lastError ?? '', /Duplicate outbound tag/);
+            assert.doesNotMatch(JSON.stringify(result.response), /private-value/);
+            const stored = await h.repo.findByUUID(template.uuid);
+            assert.deepEqual(stored?.templateJson, remoteBody);
+            assert.equal(stored?.remoteEtag, '"last-valid"');
+            assert.equal(stored?.remoteValidatorUrl, remoteUrl);
+        } finally {
+            h.cacheService.onModuleDestroy();
+        }
+    });
+
+    it('rejects a stale manual save after remote mode is enabled and synchronized', async () => {
+        const h = createTestHarness(async () => remoteResponse);
+        const reachedWrite = deferred<void>();
+        const releaseSave = deferred<void>();
+        const template = h.repo.seed({
+            name: 'Manual',
+            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+        });
+        const update = h.repo.updateAdminIfUnchanged.bind(h.repo);
+        h.repo.updateAdminIfUnchanged = async (...args) => {
+            if (args[2].name === 'Stale Rename') {
+                reachedWrite.resolve();
+                await releaseSave.promise;
+            }
+            return update(...args);
+        };
+        const oldSave = h.templateService.updateTemplate(
+            template.uuid,
+            'Stale Rename',
+            { outbounds: [] },
+            undefined,
+        );
+        try {
+            await reachedWrite.promise;
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        template.uuid,
+                        undefined,
+                        undefined,
+                        undefined,
+                        { url: remoteUrl, updateIntervalMinutes: 60 },
+                    )
+                ).isOk,
+                true,
+            );
+            assert.equal((await h.templateService.syncRemoteTemplate(template.uuid)).isOk, true);
+            releaseSave.resolve();
+            const stale = await oldSave;
+            assert.equal(stale.isOk, false);
+            assert.throws(() => errorHandler(stale), { status: 409 });
+            const latest = await h.repo.findByUUID(template.uuid);
+            assert.equal(latest?.name, 'Manual');
+            assert.deepEqual(latest?.templateJson, remoteBody);
+            assert.equal(latest?.remoteValidatorUrl, remoteUrl);
+        } finally {
+            releaseSave.resolve();
+            await oldSave;
+            h.cacheService.onModuleDestroy();
+        }
+    });
+
+    it('rejects a stale source change after a newer interval edit and clears validators when disabling remote mode', async () => {
+        const h = createTestHarness(async () => remoteResponse);
+        const reachedWrite = deferred<void>();
+        const releaseSourceChange = deferred<void>();
+        const template = h.repo.seed({
+            name: 'Source',
+            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+            remoteUrl,
+            remoteUpdateIntervalMinutes: 60,
+            remoteValidatorUrl: remoteUrl,
+            remoteEtag: '"old"',
+        });
+        const update = h.repo.updateAdminIfUnchanged.bind(h.repo);
+        h.repo.updateAdminIfUnchanged = async (...args) => {
+            if (args[2].name === 'Stale Rename') {
+                reachedWrite.resolve();
+                await releaseSourceChange.promise;
+            }
+            return update(...args);
+        };
+        const oldSourceChange = h.templateService.updateTemplate(
+            template.uuid,
+            'Stale Rename',
+            undefined,
+            undefined,
+            { url: 'https://example.com/other.json', updateIntervalMinutes: 1440 },
+        );
+        try {
+            await reachedWrite.promise;
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        template.uuid,
+                        undefined,
+                        undefined,
+                        undefined,
+                        { url: remoteUrl, updateIntervalMinutes: 15 },
+                    )
+                ).isOk,
+                true,
+            );
+            releaseSourceChange.resolve();
+            const stale = await oldSourceChange;
+            assert.throws(() => errorHandler(stale), { status: 409 });
+
+            const row = await h.repo.findByUUID(template.uuid);
+            assert.equal(row?.name, 'Source');
+            assert.equal(row?.remoteUrl, remoteUrl);
+            assert.equal(row?.remoteUpdateIntervalMinutes, 15);
+            assert.equal(row?.remoteValidatorUrl, remoteUrl);
+
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        template.uuid,
+                        undefined,
+                        undefined,
+                        undefined,
+                        null,
+                    )
+                ).isOk,
+                true,
+            );
+            const manual = await h.repo.findByUUID(template.uuid);
+            assert.equal(manual?.remoteUrl, null);
+            assert.equal(manual?.remoteValidatorUrl, null);
+            assert.equal(manual?.remoteEtag, null);
+        } finally {
+            releaseSourceChange.resolve();
+            await oldSourceChange;
+            h.cacheService.onModuleDestroy();
+        }
+    });
+
+    for (const [label, before, after, finalResponse, previousFailures, delay] of [
+        ['changed HTTP 200', 1440, 15, remoteResponse, 0, 15],
+        ['unchanged HTTP 200', 15, 1440, remoteResponse, 0, 1440],
+        [
+            'HTTP 304',
+            1440,
+            15,
+            { ok: true, status: 304, etag: null, lastModified: null, finalUrl: remoteUrl },
+            0,
+            15,
+        ],
+        [
+            'failure backoff',
+            1440,
+            15,
+            { ok: false, code: 'HTTP_ERROR', message: 'Unavailable' },
+            8,
+            360,
+        ],
+    ] as const satisfies readonly (readonly [
+        string,
+        number,
+        number,
+        RemoteFetchResult,
+        number,
+        number,
+    ])[]) {
+        it(`schedules ${label} using the interval saved during the fetch`, async () => {
+            const started = deferred<void>();
+            const releaseFetch = deferred<RemoteFetchResult>();
+            const h = createTestHarness(async () => {
+                started.resolve();
+                return releaseFetch.promise;
+            });
+            const template = h.repo.seed({
+                name: label,
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson:
+                    label === 'changed HTTP 200' ? DEFAULT_TEMPLATE_XRAY_JSON : remoteBody,
+                remoteUrl,
+                remoteUpdateIntervalMinutes: before,
+                remoteFailureCount: previousFailures,
+                remoteEtag: '"saved"',
+                remoteValidatorUrl: remoteUrl,
+            });
+            const syncing = h.syncService.syncTemplate(template.uuid, { trigger: 'manual' });
+            try {
+                await started.promise;
+                assert.equal(
+                    (
+                        await h.templateService.updateTemplate(
+                            template.uuid,
+                            undefined,
+                            undefined,
+                            undefined,
+                            { url: remoteUrl, updateIntervalMinutes: after },
+                        )
+                    ).isOk,
+                    true,
+                );
+                releaseFetch.resolve(finalResponse);
+                assert.equal((await syncing).isOk, true);
+                const row = await h.repo.findByUUID(template.uuid);
+                assert.ok(row?.remoteLastCheckedAt && row.remoteNextSyncAt);
+                assert.equal(row.remoteStatus, finalResponse.ok ? 'SYNCHRONIZED' : 'FAILED');
+                const delayMinutes =
+                    (row.remoteNextSyncAt.getTime() - row.remoteLastCheckedAt.getTime()) / 60_000;
+                assert.ok(
+                    delayMinutes >= delay * 0.95 && delayMinutes <= delay * 1.05,
+                    `Got ${delayMinutes} minutes`,
+                );
+            } finally {
+                releaseFetch.resolve(finalResponse);
+                await syncing;
+                h.cacheService.onModuleDestroy();
+            }
+        });
+    }
+
+    it('rejects a stale delete and evicts a squad linked before a rename commits', async () => {
+        const h = createTestHarness(async () => remoteResponse);
+        const reachedDelete = deferred<void>();
+        const releaseDelete = deferred<void>();
+        const template = h.repo.seed({
+            name: 'Old name',
+            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+        });
+        const deleteTemplate = h.repo.deleteAdminIfUnchanged.bind(h.repo);
+        h.repo.deleteAdminIfUnchanged = async (...args) => {
+            reachedDelete.resolve();
+            await releaseDelete.promise;
+            return deleteTemplate(...args);
+        };
+        const update = h.repo.updateAdminIfUnchanged.bind(h.repo);
+        const squadKey = CACHE_KEYS.EXTERNAL_SQUAD_TEMPLATE_NAME('new-link', 'XRAY_JSON');
+        h.repo.updateAdminIfUnchanged = async (...args) => {
+            h.repo.squadLinks.set(template.uuid, ['new-link']);
+            await h.cache.set(squadKey, template.name);
+            return update(...args);
+        };
+
+        const deleting = h.templateService.deleteTemplate(template.uuid);
+        try {
+            await reachedDelete.promise;
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        template.uuid,
+                        'New name',
+                        undefined,
+                        undefined,
+                    )
+                ).isOk,
+                true,
+            );
+            assert.equal(h.cache.store.has(squadKey), false);
+            releaseDelete.resolve();
+            const staleDelete = await deleting;
+            assert.throws(() => errorHandler(staleDelete), { status: 409 });
+            assert.equal((await h.repo.findByUUID(template.uuid))?.name, 'New name');
+        } finally {
+            releaseDelete.resolve();
+            await deleting;
+            h.cacheService.onModuleDestroy();
+        }
+    });
+
     it('discards stale in-flight sync when URL changes, remote mode is disabled, or template is deleted', async () => {
-        let resolveFirst!: (res: RemoteFetchResult) => void;
-        let fetches = 0;
+        let started = deferred<void>();
+        let response = deferred<RemoteFetchResult>();
+        let pauseFetch = true;
         const h = createTestHarness(async (url) => {
-            fetches += 1;
-            if (fetches === 1)
-                return new Promise<RemoteFetchResult>((r) => {
-                    resolveFirst = r;
-                });
+            if (pauseFetch) {
+                started.resolve();
+                return response.promise;
+            }
             return {
                 ok: true,
                 status: 200,
@@ -546,7 +906,7 @@ describe('Remote Subscription Templates integration & regression', () => {
             });
 
             const p1 = h.syncService.syncTemplate(tpl.uuid, { trigger: 'scheduled' });
-            await new Promise((r) => setTimeout(r, 10));
+            await started.promise;
             await h.templateService.updateTemplate(tpl.uuid, undefined, undefined, undefined, {
                 url: 'https://example.com/new.json',
                 updateIntervalMinutes: 60,
@@ -555,7 +915,7 @@ describe('Remote Subscription Templates integration & regression', () => {
             assert.equal(mid?.remoteRevision, 2);
             assert.equal(mid?.remoteEtag, null);
 
-            resolveFirst({
+            response.resolve({
                 ok: true,
                 status: 200,
                 bodyText: JSON.stringify({ outbounds: [{ tag: 'stale', protocol: 'freedom' }] }),
@@ -569,7 +929,14 @@ describe('Remote Subscription Templates integration & regression', () => {
                 DEFAULT_TEMPLATE_XRAY_JSON,
             );
 
+            pauseFetch = false;
             await h.syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
+
+            pauseFetch = true;
+            started = deferred<void>();
+            response = deferred<RemoteFetchResult>();
+            const disabling = h.syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
+            await started.promise;
             const disabled = await h.templateService.updateTemplate(
                 tpl.uuid,
                 undefined,
@@ -584,6 +951,11 @@ describe('Remote Subscription Templates integration & regression', () => {
                     outbounds: [{ tag: 'direct', protocol: 'freedom' }],
                 });
             }
+            response.resolve(remoteResponse);
+            await disabling;
+            assert.deepEqual((await h.repo.findByUUID(tpl.uuid))?.templateJson, {
+                outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+            });
             assert.equal(
                 (
                     await h.templateService.updateTemplate(
@@ -596,15 +968,16 @@ describe('Remote Subscription Templates integration & regression', () => {
                 true,
             );
 
-            fetches = 0;
+            started = deferred<void>();
+            response = deferred<RemoteFetchResult>();
             await h.templateService.updateTemplate(tpl.uuid, undefined, undefined, undefined, {
                 url: 'https://example.com/del.json',
                 updateIntervalMinutes: 60,
             });
             const pDel = h.syncService.syncTemplate(tpl.uuid, { trigger: 'scheduled' });
-            await new Promise((r) => setTimeout(r, 10));
+            await started.promise;
             await h.templateService.deleteTemplate(tpl.uuid);
-            resolveFirst({
+            response.resolve({
                 ok: true,
                 status: 200,
                 bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
@@ -615,6 +988,7 @@ describe('Remote Subscription Templates integration & regression', () => {
             assert.equal((await pDel).isOk, true);
             assert.equal(await h.repo.findByUUID(tpl.uuid), null);
         } finally {
+            response.resolve(remoteResponse);
             h.cacheService.onModuleDestroy();
         }
     });
@@ -728,10 +1102,6 @@ describe('Remote Subscription Templates integration & regression', () => {
             });
             await h.task.handleCron();
             assert.equal((await h.repo.findByUUID(stale.uuid))?.remoteStatus, 'SYNCHRONIZED');
-            // Clear pending repopulation timers from earlier syncs before simulating Redis failure
-            h.cacheService.onModuleDestroy();
-            w2.cacheService.onModuleDestroy();
-
             h.cache.failDel = true;
             h.cache.failLocks = true;
             await h.cache.set(CACHE_KEYS.SUBSCRIPTION_TEMPLATE('StaleWorker', 'XRAY_JSON'), {
@@ -743,7 +1113,7 @@ describe('Remote Subscription Templates integration & regression', () => {
 
             h.cache.failDel = false;
             h.cache.failLocks = false;
-            await h.task.handleCron();
+            await h.cacheService.flushPendingInvalidations();
             assert.equal(
                 h.cache.store.has(CACHE_KEYS.SUBSCRIPTION_TEMPLATE('StaleWorker', 'XRAY_JSON')),
                 false,

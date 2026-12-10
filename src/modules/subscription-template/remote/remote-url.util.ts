@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 
 import { isPublicIp } from './ip-address.util';
 
-const MAX_REMOTE_URL_LENGTH = 2048;
+export const MAX_REMOTE_URL_LENGTH = 2048;
 
 const BLOCKED_HOSTNAMES = new Set([
     'localhost',
@@ -181,13 +181,24 @@ export function validateAndNormalizeRemoteTemplateUrl(rawInput: string): RemoteU
     }
 
     parsed.hash = '';
+    const originalUrl = parsed.toString();
+    if (originalUrl.length > MAX_REMOTE_URL_LENGTH) {
+        return failUrl(
+            `Normalized remote template URL must not exceed ${MAX_REMOTE_URL_LENGTH} characters`,
+        );
+    }
 
     if (bareHost === 'github.com' || bareHost === 'www.github.com') {
         const normalized = normalizeGitHubBlobPath(parsed);
         if (!normalized.ok) return normalized;
+        if (normalized.fetchUrl.length > MAX_REMOTE_URL_LENGTH) {
+            return failUrl(
+                `Normalized remote template URL must not exceed ${MAX_REMOTE_URL_LENGTH} characters`,
+            );
+        }
         return {
             ok: true,
-            originalUrl: parsed.toString(),
+            originalUrl,
             fetchUrl: normalized.fetchUrl,
             isNormalizedGitHub: true,
         };
@@ -195,19 +206,19 @@ export function validateAndNormalizeRemoteTemplateUrl(rawInput: string): RemoteU
 
     return {
         ok: true,
-        originalUrl: parsed.toString(),
-        fetchUrl: parsed.toString(),
+        originalUrl,
+        fetchUrl: originalUrl,
         isNormalizedGitHub: false,
     };
 }
 
 /**
- * Redacts query parameters and credentials from a URL before logging.
+ * Keeps only the origin when logging a URL.
  */
 export function sanitizeUrlForLog(rawUrl: string): string {
     try {
         const parsed = new URL(rawUrl);
-        return `${parsed.origin}${parsed.pathname}`;
+        return parsed.origin;
     } catch {
         return '[invalid-url]';
     }

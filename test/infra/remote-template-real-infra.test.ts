@@ -1,3 +1,5 @@
+import { TransactionHost } from '@nestjs-cls/transactional';
+import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
 import assert from 'node:assert/strict';
@@ -7,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { MemoryCacheService } from '@common/raw-cache/memory-cache.service';
 import { RawCacheService } from '@common/raw-cache/raw-cache.service';
@@ -30,8 +33,6 @@ import { SubscriptionTemplateCacheService } from '@modules/subscription-template
 import { SubscriptionTemplateConverter } from '@modules/subscription-template/subscription-template.converter';
 import { SubscriptionTemplateService } from '@modules/subscription-template/subscription-template.service';
 
-import { SyncRemoteTemplatesTask } from '@scheduler/tasks/sync-remote-templates/sync-remote-templates.task';
-
 import { DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE } from '../fixtures/dignezzz-config-mobile.fixture';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -49,6 +50,29 @@ function makeRedisStack(host: string, port: number) {
     const raw = new RawCacheService(redis, mem);
     const cacheSvc = new SubscriptionTemplateCacheService(raw);
     return { redis, mem, raw, cacheSvc };
+}
+
+function makeRepository(prisma: PrismaClient) {
+    const adapter = new TransactionalAdapterPrisma({ prismaInjectionToken: PrismaClient });
+    const transactions = new TransactionHost<TransactionalAdapterPrisma>({
+        ...adapter.optionsFactory(prisma),
+        connectionName: 'remote-template-test',
+        enableTransactionProxy: false,
+        defaultTxOptions: {},
+    });
+    return new SubscriptionTemplateRepository(
+        transactions,
+        new SubscriptionTemplateConverter(),
+        {} as never,
+    );
+}
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((settle) => {
+        resolve = settle;
+    });
+    return { promise, resolve };
 }
 
 function makeSampleHost(): ResolvedProxyConfig {
@@ -116,12 +140,7 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
             await apiCache.mem.onModuleInit();
             await schedCache.mem.onModuleInit();
 
-            const converter = new SubscriptionTemplateConverter();
-            const repo = new SubscriptionTemplateRepository(
-                { tx: prisma } as never,
-                converter,
-                {} as never,
-            );
+            const repo = makeRepository(prisma);
 
             const runTag = randomUUID().slice(0, 8);
             const createdTemplateUuids: string[] = [];
@@ -159,14 +178,14 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
 
             try {
                 // 1. Concurrent multi-worker sync + clean unlock
-                let releaseFetch1!: () => void;
+                const fetch1Started = deferred<void>();
+                const releaseFetch1 = deferred<void>();
                 let fetches1 = 0;
                 const worker1 = makeSync(async (url) => {
                     fetches1 += 1;
                     if (fetches1 === 1) {
-                        await new Promise<void>((r) => {
-                            releaseFetch1 = r;
-                        });
+                        fetch1Started.resolve();
+                        await releaseFetch1.promise;
                     }
                     return {
                         ok: true,
@@ -193,7 +212,7 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
 
                 const concurrentRow = await createRemoteRow('concurrent');
                 const p1 = worker1.syncTemplate(concurrentRow.uuid, { trigger: 'manual' });
-                await new Promise((r) => setTimeout(r, 30));
+                await fetch1Started.promise;
                 const [r2, r3] = await Promise.all([
                     worker2.syncTemplate(concurrentRow.uuid, { trigger: 'manual' }),
                     worker2.syncTemplate(concurrentRow.uuid, { trigger: 'scheduled' }),
@@ -201,7 +220,7 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
                 assert.equal(r2.isOk, false);
                 assert.equal(r3.isOk, true);
                 if (r3.isOk) assert.equal(r3.response, null);
-                releaseFetch1();
+                releaseFetch1.resolve();
                 assert.equal((await p1).isOk, true);
                 assert.equal(fetches1, 1);
 
@@ -214,18 +233,16 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
                 }
 
                 // 2. Stale-worker fencing via claimedAt
-                let releaseStale!: (
-                    res: Awaited<ReturnType<SecureRemoteFetcherService['fetch']>>,
-                ) => void;
-                const staleWorker = makeSync(
-                    () =>
-                        new Promise((resolve) => {
-                            releaseStale = resolve;
-                        }),
-                );
+                const staleStarted = deferred<void>();
+                const releaseStale =
+                    deferred<Awaited<ReturnType<SecureRemoteFetcherService['fetch']>>>();
+                const staleWorker = makeSync(() => {
+                    staleStarted.resolve();
+                    return releaseStale.promise;
+                });
                 const fencedRow = await createRemoteRow('fenced');
                 const staleP = staleWorker.syncTemplate(fencedRow.uuid, { trigger: 'scheduled' });
-                await new Promise((r) => setTimeout(r, 40));
+                await staleStarted.promise;
                 await schedCache.redis.del(
                     INTERNAL_CACHE_KEYS.REMOTE_TEMPLATE_SYNC_LOCK(fencedRow.uuid),
                 );
@@ -234,7 +251,7 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
                     data: { remoteLastCheckedAt: new Date(Date.now() - 200_000) },
                 });
                 await worker2.syncTemplate(fencedRow.uuid, { trigger: 'scheduled' });
-                releaseStale({
+                releaseStale.resolve({
                     ok: true,
                     status: 200,
                     bodyText: JSON.stringify({
@@ -251,34 +268,34 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
                 assert.equal(fencedFinal?.remoteEtag, '"w2"');
 
                 // 3. Mid-flight URL change atomic revision increment discards stale payload
-                let releaseUrl1!: (
-                    res: Awaited<ReturnType<SecureRemoteFetcherService['fetch']>>,
-                ) => void;
-                const urlSync = makeSync(
-                    () =>
-                        new Promise((resolve) => {
-                            releaseUrl1 = resolve;
-                        }),
-                    apiCache,
-                );
+                const urlStarted = deferred<void>();
+                const releaseUrl1 =
+                    deferred<Awaited<ReturnType<SecureRemoteFetcherService['fetch']>>>();
+                const urlSync = makeSync(() => {
+                    urlStarted.resolve();
+                    return releaseUrl1.promise;
+                }, apiCache);
                 const apiTemplateSvc = new SubscriptionTemplateService(
                     repo,
                     apiCache.raw,
                     apiCache.cacheSvc,
                     urlSync,
                 );
-                const urlRow = await createRemoteRow('url-change', { remoteEtag: '"old-etag"' });
+                const urlRow = await createRemoteRow('url-change', {
+                    remoteEtag: '"old-etag"',
+                    remoteValidatorUrl: 'https://example.com/url-change.json',
+                });
                 const pUrl = urlSync.syncTemplate(urlRow.uuid, { trigger: 'scheduled' });
-                await new Promise((r) => setTimeout(r, 40));
+                await urlStarted.promise;
                 const updated = await apiTemplateSvc.updateTemplate(
                     urlRow.uuid,
                     undefined,
                     undefined,
                     undefined,
-                    { url: 'https://example.com/v2.json', updateIntervalMinutes: 60 },
+                    { url: 'https://example.com/v2.json', updateIntervalMinutes: 15 },
                 );
                 assert.equal(updated.isOk, true);
-                releaseUrl1({
+                releaseUrl1.resolve({
                     ok: true,
                     status: 200,
                     bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
@@ -293,6 +310,9 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
                 assert.equal(urlAfter?.remoteUrl, 'https://example.com/v2.json');
                 assert.equal(urlAfter?.remoteRevision, 2);
                 assert.equal(urlAfter?.remoteEtag, null);
+                assert.equal(urlAfter?.remoteValidatorUrl, null);
+                assert.equal(urlAfter?.remoteUpdateIntervalMinutes, 15);
+                assert.equal(urlAfter?.remoteStatus, 'PENDING');
 
                 // 4. Restart recovery & 5. Cross-process API vs Scheduler L1 + Redis pub/sub invalidation
                 const recoverRow = await createRemoteRow('recover', {
@@ -324,9 +344,11 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
                 await apiCache.raw.set(xrayKey, { stale: true }, 60);
                 await apiCache.raw.set(squadKey, recoverRow.name, 60);
 
-                const task = new SyncRemoteTemplatesTask(worker1, schedCache.cacheSvc);
-                await task.handleCron();
-                await new Promise((r) => setTimeout(r, 80));
+                await worker1.syncTemplate(recoverRow.uuid, { trigger: 'scheduled' });
+                const invalidationDeadline = Date.now() + 2000;
+                while (apiCache.mem.get(tplKey) && Date.now() < invalidationDeadline) {
+                    await delay(20);
+                }
 
                 const recovered = await prisma.subscriptionTemplate.findUnique({
                     where: { uuid: recoverRow.uuid },
@@ -396,6 +418,300 @@ describe('Opt-in real PostgreSQL + Redis + Xray verification', () => {
                 await schedCache.mem.onModuleDestroy();
                 apiCache.redis.disconnect();
                 schedCache.redis.disconnect();
+                await prisma.$disconnect();
+            }
+        },
+    );
+
+    it(
+        'atomically rejects stale API writes and commits the interval saved during a remote fetch in PostgreSQL',
+        { skip: !HAS_REAL_INFRA, timeout: 10_000 },
+        async () => {
+            const prisma = new PrismaClient({ datasourceUrl: TEST_DATABASE_URL });
+            const api = makeRedisStack(TEST_REDIS_HOST!, TEST_REDIS_PORT);
+            await api.mem.onModuleInit();
+            const repo = makeRepository(prisma);
+            const uuid = randomUUID();
+            const url = 'https://example.com/postgres-cas.json';
+            const content = { outbounds: [{ tag: 'verified', protocol: 'freedom' }] };
+            const releaseFetch = deferred<void>();
+            const fetchStarted = deferred<void>();
+            const sync = new RemoteTemplateSyncService(
+                repo,
+                {
+                    async fetch() {
+                        fetchStarted.resolve();
+                        await releaseFetch.promise;
+                        return {
+                            ok: true,
+                            status: 200,
+                            bodyText: JSON.stringify(content),
+                            etag: '"verified"',
+                            lastModified: null,
+                            finalUrl: url,
+                        };
+                    },
+                } as unknown as SecureRemoteFetcherService,
+                api.raw,
+                api.cacheSvc,
+            );
+
+            const staleRepo = makeRepository(prisma);
+            const saveStarted = deferred<void>();
+            const releaseSave = deferred<void>();
+            const updateStale = staleRepo.updateAdminIfUnchanged.bind(staleRepo);
+            staleRepo.updateAdminIfUnchanged = async (...args) => {
+                saveStarted.resolve();
+                await releaseSave.promise;
+                return updateStale(...args);
+            };
+            const updateCurrent = repo.updateAdminIfUnchanged.bind(repo);
+            const staleApi = new SubscriptionTemplateService(
+                staleRepo,
+                api.raw,
+                api.cacheSvc,
+                sync,
+            );
+            const currentApi = new SubscriptionTemplateService(repo, api.raw, api.cacheSvc, sync);
+
+            try {
+                await prisma.subscriptionTemplate.create({
+                    data: {
+                        uuid,
+                        name: `cas-${uuid}`,
+                        templateType: 'XRAY_JSON',
+                        templateJson: {},
+                    },
+                });
+                const oldSave = staleApi.updateTemplate(
+                    uuid,
+                    'Stale Rename',
+                    { outbounds: [] },
+                    undefined,
+                );
+                await saveStarted.promise;
+                assert.equal(
+                    (
+                        await currentApi.updateTemplate(uuid, undefined, undefined, undefined, {
+                            url,
+                            updateIntervalMinutes: 1440,
+                        })
+                    ).isOk,
+                    true,
+                );
+
+                const syncing = sync.syncTemplate(uuid, { trigger: 'manual' });
+                await fetchStarted.promise;
+                assert.equal(
+                    (
+                        await currentApi.updateTemplate(uuid, undefined, undefined, undefined, {
+                            url,
+                            updateIntervalMinutes: 15,
+                        })
+                    ).isOk,
+                    true,
+                );
+                releaseFetch.resolve();
+                assert.equal((await syncing).isOk, true);
+                releaseSave.resolve();
+                const stale = await oldSave;
+                assert.equal(stale.isOk, false);
+                if (!stale.isOk) assert.equal(stale.code, 'A266');
+
+                const row = await prisma.subscriptionTemplate.findUniqueOrThrow({
+                    where: { uuid },
+                });
+                assert.equal(row.name, `cas-${uuid}`);
+                assert.equal(row.remoteStatus, 'SYNCHRONIZED');
+                assert.equal(row.remoteEtag, '"verified"');
+                assert.equal(row.remoteValidatorUrl, url);
+                assert.deepEqual(row.templateJson, content);
+                assert.equal(row.remoteRevision, 1);
+                assert.equal(row.adminRevision, 2);
+                const minutes =
+                    (row.remoteNextSyncAt!.getTime() - row.remoteLastCheckedAt!.getTime()) / 60_000;
+                assert.ok(minutes >= 14.25 && minutes <= 15.75, `Got ${minutes} minutes`);
+
+                const secondFetchStarted = deferred<void>();
+                const releaseSecondFetch = deferred<void>();
+                const failureSync = new RemoteTemplateSyncService(
+                    repo,
+                    {
+                        async fetch() {
+                            secondFetchStarted.resolve();
+                            await releaseSecondFetch.promise;
+                            return { ok: false, code: 'HTTP_ERROR', message: 'Unavailable' };
+                        },
+                    } as unknown as SecureRemoteFetcherService,
+                    api.raw,
+                    api.cacheSvc,
+                );
+
+                await prisma.subscriptionTemplate.update({
+                    where: { uuid },
+                    data: { remoteFailureCount: 8 },
+                });
+                const reachedIntervalWrite = deferred<void>();
+                const releaseIntervalWrite = deferred<void>();
+                repo.updateAdminIfUnchanged = async (...args) => {
+                    reachedIntervalWrite.resolve();
+                    await releaseIntervalWrite.promise;
+                    return updateCurrent(...args);
+                };
+                const failing = failureSync.syncTemplate(uuid, { trigger: 'manual' });
+                try {
+                    await secondFetchStarted.promise;
+                    const editing = currentApi.updateTemplate(
+                        uuid,
+                        undefined,
+                        undefined,
+                        undefined,
+                        { url, updateIntervalMinutes: 1440 },
+                    );
+                    await reachedIntervalWrite.promise;
+                    releaseSecondFetch.resolve();
+                    assert.ok((await failing).isOk);
+                    releaseIntervalWrite.resolve();
+                    assert.ok((await editing).isOk);
+                    const failed = await prisma.subscriptionTemplate.findUniqueOrThrow({
+                        where: { uuid },
+                    });
+                    assert.equal(failed.remoteStatus, 'FAILED');
+                    assert.equal(failed.remoteFailureCount, 9);
+                    assert.equal(failed.remoteUpdateIntervalMinutes, 1440);
+                    assert.equal(
+                        failed.remoteNextSyncAt!.getTime() - failed.remoteLastCheckedAt!.getTime(),
+                        1280 * 60_000,
+                    );
+                } finally {
+                    releaseSecondFetch.resolve();
+                    releaseIntervalWrite.resolve();
+                    await failing;
+                    repo.updateAdminIfUnchanged = updateCurrent;
+                }
+
+                const squad = await prisma.externalSquads.create({
+                    data: { name: uuid.slice(0, 20) },
+                });
+                try {
+                    await prisma.externalSquadsTemplates.create({
+                        data: {
+                            externalSquadUuid: squad.uuid,
+                            templateUuid: uuid,
+                            templateType: 'XRAY_JSON',
+                        },
+                    });
+                    const key = CACHE_KEYS.EXTERNAL_SQUAD_TEMPLATE_NAME(squad.uuid, 'XRAY_JSON');
+                    await api.raw.set(key, row.name, 60);
+                    assert.ok((await currentApi.deleteTemplate(uuid)).isOk);
+                    assert.equal(await api.raw.get(key), null);
+                    assert.equal(
+                        await prisma.externalSquadsTemplates.count({
+                            where: { templateUuid: uuid },
+                        }),
+                        0,
+                    );
+                } finally {
+                    await prisma.externalSquads.delete({ where: { uuid: squad.uuid } });
+                }
+            } finally {
+                releaseSave.resolve();
+                releaseFetch.resolve();
+                api.cacheSvc.onModuleDestroy();
+                await api.mem.onModuleDestroy();
+                api.redis.disconnect();
+                await prisma.subscriptionTemplate.deleteMany({ where: { uuid } });
+                await prisma.$disconnect();
+            }
+        },
+    );
+
+    it(
+        'retries API invalidations with real Redis after a committed PostgreSQL update',
+        { skip: !HAS_REAL_INFRA, timeout: 10_000 },
+        async () => {
+            const prisma = new PrismaClient({ datasourceUrl: TEST_DATABASE_URL });
+            const api = makeRedisStack(TEST_REDIS_HOST!, TEST_REDIS_PORT);
+            const observer = makeRedisStack(TEST_REDIS_HOST!, TEST_REDIS_PORT);
+            await Promise.all([api.mem.onModuleInit(), observer.mem.onModuleInit()]);
+            const repo = makeRepository(prisma);
+            const uuid = randomUUID();
+            const name = `recovery-${uuid}`;
+            const key = CACHE_KEYS.SUBSCRIPTION_TEMPLATE(name, 'XRAY_JSON');
+            const url = 'https://example.com/redis-recovery.json';
+            const marker = { outbounds: [{ tag: 'new', protocol: 'freedom' }] };
+            const update = repo.updateRemoteSyncStateIfUnchanged.bind(repo);
+            repo.updateRemoteSyncStateIfUnchanged = async (params) => {
+                const result = await update(params);
+                if (params.nextSyncAt && result.updated) {
+                    // Simulate a lost API-to-Redis connection after the real DB commit.
+                    api.redis.disconnect();
+                }
+                return result;
+            };
+            const sync = new RemoteTemplateSyncService(
+                repo,
+                {
+                    async fetch() {
+                        return {
+                            ok: true,
+                            status: 200,
+                            bodyText: JSON.stringify(marker),
+                            etag: null,
+                            lastModified: null,
+                            finalUrl: url,
+                        };
+                    },
+                } as unknown as SecureRemoteFetcherService,
+                api.raw,
+                api.cacheSvc,
+            );
+
+            try {
+                await prisma.subscriptionTemplate.create({
+                    data: {
+                        uuid,
+                        name,
+                        templateType: 'XRAY_JSON',
+                        templateJson: {},
+                        remoteUrl: url,
+                        remoteStatus: 'PENDING',
+                    },
+                });
+                await observer.raw.set(key, { stale: true }, 60);
+                assert.deepEqual(await observer.raw.get(key, true), { stale: true });
+                assert.equal((await sync.syncTemplate(uuid, { trigger: 'manual' })).isOk, true);
+                assert.deepEqual(
+                    (await prisma.subscriptionTemplate.findUniqueOrThrow({ where: { uuid } }))
+                        .templateJson,
+                    marker,
+                );
+                assert.ok(api.cacheSvc.getPendingInvalidationCount() > 0);
+                assert.deepEqual(await observer.raw.get(key, true), { stale: true });
+                await api.redis.connect();
+
+                const deadline = Date.now() + 3000;
+                while (
+                    (api.cacheSvc.getPendingInvalidationCount() > 0 || observer.mem.get(key)) &&
+                    Date.now() < deadline
+                ) {
+                    await delay(20);
+                }
+                assert.equal(api.cacheSvc.getPendingInvalidationCount(), 0);
+                assert.equal(observer.mem.get(key), undefined);
+                assert.equal(await observer.raw.get(key), null);
+            } finally {
+                api.cacheSvc.onModuleDestroy();
+                observer.cacheSvc.onModuleDestroy();
+                await Promise.all([api.mem.onModuleDestroy(), observer.mem.onModuleDestroy()]);
+                api.redis.disconnect();
+                await observer.redis.del(
+                    key,
+                    INTERNAL_CACHE_KEYS.REMOTE_TEMPLATE_SYNC_LOCK(uuid),
+                    INTERNAL_CACHE_KEYS.REMOTE_TEMPLATE_MANUAL_SYNC_RATE_LIMIT(uuid),
+                );
+                observer.redis.disconnect();
+                await prisma.subscriptionTemplate.deleteMany({ where: { uuid } });
                 await prisma.$disconnect();
             }
         },

@@ -11,6 +11,8 @@ export class SubscriptionTemplateEntity implements SubscriptionTemplate {
     templateYaml: string | null;
     templateJson: object | null;
 
+    adminRevision: number;
+
     remoteUrl: string | null;
     remoteUpdateIntervalMinutes: number | null;
     remoteRevision: number;
@@ -21,6 +23,7 @@ export class SubscriptionTemplateEntity implements SubscriptionTemplate {
     remoteNextSyncAt: Date | null;
     remoteEtag: string | null;
     remoteLastModified: string | null;
+    remoteValidatorUrl: string | null;
     remoteContentSha256: string | null;
     remoteLastError: string | null;
     remoteFailureCount: number;
