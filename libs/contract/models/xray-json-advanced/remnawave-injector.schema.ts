@@ -3,15 +3,15 @@ import z from 'zod';
 const HostSelectorSchema = z.discriminatedUnion('type', [
     z.object({
         type: z.literal('uuids'),
-        values: z.array(z.uuid()).min(1),
+        values: z.array(z.uuid()).min(1).max(200),
     }),
     z.object({
         type: z.literal('remarkRegex'),
-        pattern: z.string().min(1),
+        pattern: z.string().min(1).max(256),
     }),
     z.object({
         type: z.literal('tagRegex'),
-        pattern: z.string().min(1),
+        pattern: z.string().min(1).max(256),
     }),
     z.object({
         type: z.literal('sameTagAsRecipient'),
@@ -27,7 +27,7 @@ const InjectHostsEntrySchema = z.object({
 });
 
 export const RemnawaveInjectorSchema = z.object({
-    injectHosts: z.array(InjectHostsEntrySchema).optional(),
+    injectHosts: z.array(InjectHostsEntrySchema).max(50).optional(),
     addVirtualHostAsOutbound: z.boolean().optional(),
 });
 

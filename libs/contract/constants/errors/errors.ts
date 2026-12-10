@@ -1294,4 +1294,55 @@ export const ERRORS = {
         message: 'Clone host error',
         httpCode: 500,
     },
+    REMOTE_TEMPLATE_ONLY_FOR_XRAY_JSON: {
+        code: 'A259',
+        message:
+            'Remote template synchronization is currently supported only for XRAY_JSON templates',
+        httpCode: 400,
+    },
+    REMOTE_TEMPLATE_CANNOT_BE_EDITED_MANUALLY: {
+        code: 'A260',
+        message: 'Cannot manually edit template content while remote URL mode is enabled',
+        httpCode: 400,
+    },
+    INVALID_REMOTE_TEMPLATE_URL: {
+        code: 'A261',
+        message: 'Invalid remote template URL',
+        httpCode: 400,
+        withMessage: (message: string) => ({
+            code: 'A261',
+            message,
+            httpCode: 400,
+        }),
+    },
+    REMOTE_TEMPLATE_NOT_CONFIGURED: {
+        code: 'A262',
+        message: 'Remote template source is not configured for this template',
+        httpCode: 400,
+    },
+    REMOTE_TEMPLATE_SYNC_IN_PROGRESS: {
+        code: 'A263',
+        message: 'Remote template synchronization is already in progress',
+        httpCode: 409,
+    },
+    REMOTE_TEMPLATE_SYNC_RATE_LIMITED: {
+        code: 'A264',
+        message: 'Too many manual sync requests. Please try again shortly.',
+        httpCode: 429,
+    },
+    INVALID_XRAY_JSON_TEMPLATE: {
+        code: 'A265',
+        message: 'Invalid Xray JSON template',
+        httpCode: 400,
+        withMessage: (message: string) => ({
+            code: 'A265',
+            message,
+            httpCode: 400,
+        }),
+    },
+    SYNC_REMOTE_SUBSCRIPTION_TEMPLATE_ERROR: {
+        code: 'A266',
+        message: 'Failed to synchronize remote subscription template',
+        httpCode: 500,
+    },
 } as const;
