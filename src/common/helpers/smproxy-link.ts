@@ -35,3 +35,12 @@ export function createSmproxyLink(url: string, publicPem = SMPROXY_PUBLIC_KEY): 
     const body = Buffer.concat([cipher.update(url, 'utf8'), cipher.final()]);
     return 'smproxy://crypt2/' + Buffer.concat([kid, wrapped, nonce, body, cipher.getAuthTag()]).toString('base64url');
 }
+
+// Encryption is opt-in. Reject unknown choices rather than silently downgrade.
+export function selectSmproxyImportLink(url: string, encryption: string = 'none'): string {
+    if (encryption !== 'none' && encryption !== 'crypt2') {
+        throw new Error('Unsupported SMProxy import encryption');
+    }
+    if (encryption === 'crypt2') return createSmproxyLink(url);
+    return 'smproxy://add/' + url;
+}

@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { generateKeyPairSync, privateDecrypt, constants, createDecipheriv, createHash, createPublicKey } = require('node:crypto');
-import { createSmproxyLink, SMPROXY_PUBLIC_KEY } from '../src/common/helpers/smproxy-link.js';
+import { createSmproxyLink, selectSmproxyImportLink, SMPROXY_PUBLIC_KEY } from '../src/common/helpers/smproxy-link.js';
 import { isExtendedClient, isJsonSubscriptionFallbackSupported } from '../src/modules/subscription-template/constants/extended-clients.js';
 
 test('crypt2 round trip, fresh randomness, authentication and public key identity', () => {
@@ -24,4 +24,12 @@ test('URL validation and honest UA without forcing Xray JSON', () => {
     for (const url of ['file:///tmp/x','https://user:pass@example.com/sub','/sub/token','https://example.com/\n','https://example.com/'+'x'.repeat(8192)]) assert.throws(()=>createSmproxyLink(url));
     for (const ua of ['SMProxy/3.0.10/656-Android','smproxy/2.0.76/428-Windows']) assert(isExtendedClient(ua));
     assert(!isExtendedClient('OtherSMProxy/1'));assert(!isJsonSubscriptionFallbackSupported('SMProxy/3.0.10/656-Android'));
+});
+
+test('encryption is opt-in and invalid choices never downgrade', () => {
+    const url = 'https://example.com/sub/token?x=%2F#fragment';
+    assert.equal(selectSmproxyImportLink(url), 'smproxy://add/' + url);
+    assert.equal(selectSmproxyImportLink(url, 'none'), 'smproxy://add/' + url);
+    assert.match(selectSmproxyImportLink(url, 'crypt2'), /^smproxy:\/\/crypt2\//);
+    assert.throws(() => selectSmproxyImportLink(url, 'crypt1'));
 });

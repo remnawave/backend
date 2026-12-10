@@ -7,8 +7,8 @@ Do not force an Xray JSON template on a mixed-protocol link list: it can omit
 AnyTLS/TUIC not represented by that generator. This change does not add server
 protocol support that is absent from the panel/core itself.
 
-The new optional `smproxyUrl` field wraps the same subscription URL in
-`smproxy://crypt2/…`. Use it for an import button, clipboard and QR content.
+The new optional `smproxyUrl` field defaults to the plain `smproxy://add/…` import URL.
+Encryption is opt-in: select `crypt2` explicitly. Use it for an import button, clipboard and QR content.
 Relative panel URLs do not produce this field; configure the public HTTP(S) base
 URL. Marzban's HTML page also generates an absolute import URL from its existing
 public subscription request. Never send a user's subscription URL to an external
@@ -56,3 +56,7 @@ share-link generator (only the protocols that generator already supports):
 Do not overwrite administrator rules automatically. External mixed-protocol
 templates must explicitly include SMProxy in their own client filters too; adding
 SMProxy to this backend cannot change a different template service's filters.
+
+## Encryption selection (default: none)
+
+Public and protected individual subscription-info endpoints accept `?smproxyEncryption=none|crypt2`. Omitted means plain import; only crypt2 generates an encrypted link. Unknown choices return HTTP400. Bulk listing stays plain. A subscription-page frontend can expose this as an unchecked “Encrypt import link” option and request crypt2 only after selection; this backend PR does not add that frontend widget.

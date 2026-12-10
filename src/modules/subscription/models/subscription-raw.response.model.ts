@@ -1,4 +1,4 @@
-import { createSmproxyLink } from '@common/helpers/smproxy-link';
+import { selectSmproxyImportLink } from '@common/helpers/smproxy-link';
 import { TResetPeriods, TUsersStatus } from '@libs/contracts/constants';
 
 export class SubscriptionRawResponse {
@@ -23,14 +23,14 @@ export class SubscriptionRawResponse {
     public subscriptionUrl: string;
     public smproxyUrl?: string;
 
-    constructor(data: SubscriptionRawResponse) {
+    constructor(data: SubscriptionRawResponse, smproxyEncryption: string = 'none') {
         this.isFound = data.isFound;
         this.user = data.user;
         this.links = data.links || [];
         this.ssConfLinks = data.ssConfLinks || {};
         this.subscriptionUrl = data.subscriptionUrl;
         if (/^https?:\/\//.test(data.subscriptionUrl)) {
-            this.smproxyUrl = createSmproxyLink(data.subscriptionUrl);
+            this.smproxyUrl = selectSmproxyImportLink(data.subscriptionUrl, smproxyEncryption);
         }
     }
 }
