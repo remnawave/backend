@@ -132,10 +132,14 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /**
- * Validates structural and semantic compatibility of a remote Xray JSON template with
+ * Validates structural and compatibility invariants of a remote Xray JSON template with
  * Remnawave's standard XrayJsonGeneratorService while allowing forward-compatible Xray keys.
  * Remote templates reject `remnawave` injector blocks in the MVP to eliminate ReDoS and
  * outbound-amplification surfaces from untrusted remote sources without restricting manual templates.
+ *
+ * Limitations: structural/compatibility check only (not a full Xray-core schema or runtime
+ * validator). Protocol-specific `settings`/`streamSettings`, routing CIDR/domain syntax, and
+ * external `geoip`/`geosite` asset references are not executed against `xray` on the backend.
  */
 export function validateXrayJsonTemplate(input: unknown): XrayJsonValidationResult {
     if (!isPlainObject(input)) {

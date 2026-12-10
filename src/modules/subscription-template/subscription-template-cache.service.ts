@@ -51,7 +51,10 @@ export class SubscriptionTemplateCacheService implements OnModuleDestroy {
     }
 
     /**
-     * Flushes any cache keys whose post-commit invalidation failed during a previous Redis outage.
+     * Flushes process-local deferred invalidation keys recorded during a prior Redis outage.
+     * Limitations: the queue is in-memory (bounded at 500 keys) and does not survive worker
+     * restarts; any remaining staleness is bounded by cache TTL (L1: 30m, Redis: 60m), and
+     * MemoryCacheService clears L1 upon Redis subscriber reconnection.
      */
     public async flushPendingInvalidations(): Promise<void> {
         if (this.pendingInvalidationKeys.size === 0) {
@@ -141,6 +144,11 @@ export class SubscriptionTemplateCacheService implements OnModuleDestroy {
         return false;
     }
 
+    /**
+     * Best-effort second invalidation after commit to mitigate read-then-write cache repopulation
+     * races across API and Scheduler processes. Does not provide strict linearizability if a
+     * concurrent DB read stalls longer than `delayMs`; remaining staleness is bounded by TTL.
+     */
     private scheduleRepopulationGuard(
         templateUuid: string,
         keyList: string[],
