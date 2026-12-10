@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { REST_API, SUBSCRIPTION_TEMPLATE_ROUTES } from '../../api';
 import { getEndpointDetails } from '../../constants';
-import { SubscriptionTemplateSchema } from '../../models';
+import { SubscriptionTemplateRemoteSourceSchema, SubscriptionTemplateSchema } from '../../models';
 
 export namespace UpdateSubscriptionTemplateCommand {
     export const url = REST_API.SUBSCRIPTION_TEMPLATE.UPDATE;
@@ -28,6 +28,7 @@ export namespace UpdateSubscriptionTemplateCommand {
             .optional(),
         templateJson: z.optional(z.looseObject({})),
         encodedTemplateYaml: z.optional(z.string()),
+        remoteSource: z.nullable(SubscriptionTemplateRemoteSourceSchema).optional(),
     });
 
     export const ResponseSchema = z.object({

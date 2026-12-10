@@ -44,6 +44,10 @@ export class MemoryCacheService implements OnModuleInit, OnModuleDestroy {
         this.cache.set(key, value, ttlMs ? { ttl: ttlMs } : undefined);
     }
 
+    deleteLocal(key: string): void {
+        this.cache.delete(key);
+    }
+
     async invalidate(key: string): Promise<void> {
         this.cache.delete(key);
         await this.redis.publish(MemoryCacheService.CHANNEL, key);

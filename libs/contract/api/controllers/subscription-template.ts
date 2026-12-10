@@ -11,6 +11,7 @@ export const SUBSCRIPTION_TEMPLATE_ROUTES = {
 
     ACTIONS: {
         REORDER: `${ACTIONS_ROUTE}/reorder`,
+        SYNC: (uuid: string) => `${uuid}/${ACTIONS_ROUTE}/sync`,
     },
     TAGS: {
         GET: 'tags', // get

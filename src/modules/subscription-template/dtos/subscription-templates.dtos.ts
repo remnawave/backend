@@ -7,6 +7,7 @@ import {
     DeleteSubscriptionTemplateCommand,
     CreateSubscriptionTemplateCommand,
     ReorderSubscriptionTemplateCommand,
+    SyncSubscriptionTemplateCommand,
 } from '@libs/contracts/commands';
 
 export class GetTemplatesResponseDto extends createZodDto(
@@ -47,3 +48,11 @@ export class ReorderSubscriptionTemplatesBodyDto extends createZodDto(
 export class ReorderSubscriptionTemplatesResponseDto extends createZodDto(
     ReorderSubscriptionTemplateCommand.ResponseSchema,
 ) {} // REORDER
+
+export class SyncTemplateParamDto extends createZodDto(
+    SyncSubscriptionTemplateCommand.RequestParamSchema,
+) {} // SYNC
+
+export class SyncTemplateResponseDto extends createZodDto(
+    SyncSubscriptionTemplateCommand.ResponseSchema,
+) {} // SYNC

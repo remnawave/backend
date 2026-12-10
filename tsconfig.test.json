@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "outDir": "./.test-dist",
+    "rootDir": ".",
+    "noEmit": false,
+    "sourceMap": false,
+    "declaration": false,
+    "incremental": false,
+    "types": ["node"]
+  },
+  "include": [
+    "src/common/types/**/*",
+    "src/common/utils/**/*",
+    "src/common/raw-cache/**/*",
+    "src/modules/subscription-template/**/*",
+    "src/scheduler/tasks/sync-remote-templates/**/*",
+    "src/scheduler/intervals.ts",
+    "libs/contract/**/*",
+    "test/**/*"
+  ],
+  "exclude": ["node_modules", "dist", ".test-dist", "src/common/utils/startup-app"]
+}

@@ -43,6 +43,9 @@ export const INTERNAL_CACHE_KEYS = {
     PROCESSING_POSTFIX: ':processing',
     RUNTIME_METRICS: 'runtime_metrics',
     LOGIN_ATTEMPTS: (ipKey: string) => `login_attempts:${ipKey}`,
+    REMOTE_TEMPLATE_SYNC_LOCK: (uuid: string) => `remote_template_sync_lock:${uuid}`,
+    REMOTE_TEMPLATE_MANUAL_SYNC_RATE_LIMIT: (uuid: string) =>
+        `remote_template_manual_sync_rl:${uuid}`,
 } as const;
 
 export const INTERNAL_CACHE_KEYS_TTL = {

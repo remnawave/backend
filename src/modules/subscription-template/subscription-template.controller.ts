@@ -2,7 +2,7 @@ import { CONTROLLERS_INFO, SUBSCRIPTION_TEMPLATE_CONTROLLER } from '@contract/ap
 import { ROLE } from '@contract/constants';
 
 import { Body, Controller, HttpStatus, Param, UseFilters, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiConflictResponse, ApiTags } from '@nestjs/swagger';
 
 import { Endpoint } from '@common/decorators/base-endpoint';
 import { Roles } from '@common/decorators/roles/roles';
@@ -18,6 +18,7 @@ import {
     GetSubscriptionTemplateCommand,
     GetSubscriptionTemplatesCommand,
     ReorderSubscriptionTemplateCommand,
+    SyncSubscriptionTemplateCommand,
     UpdateSubscriptionTemplateCommand,
 } from '@libs/contracts/commands';
 import {
@@ -39,6 +40,8 @@ import {
     GetTemplatesResponseDto,
     ReorderSubscriptionTemplatesBodyDto,
     ReorderSubscriptionTemplatesResponseDto,
+    SyncTemplateParamDto,
+    SyncTemplateResponseDto,
     UpdateTemplateResponseDto,
     UpdateTemplateBodyDto,
 } from './dtos/subscription-templates.dtos';
@@ -84,7 +87,6 @@ export class SubscriptionTemplateController {
         };
     }
 
-
     @Endpoint({
         command: GetSubscriptionTemplatesCommand,
         httpCode: HttpStatus.OK,
@@ -117,13 +119,29 @@ export class SubscriptionTemplateController {
         command: UpdateSubscriptionTemplateCommand,
         httpCode: HttpStatus.OK,
     })
+    @ApiConflictResponse({ description: 'Subscription template changed during the request' })
     async updateTemplate(@Body() body: UpdateTemplateBodyDto): Promise<UpdateTemplateResponseDto> {
         const result = await this.subscriptionTemplateService.updateTemplate(
             body.uuid,
             body.name?.trim() ?? undefined,
             body.templateJson ?? undefined,
             body.encodedTemplateYaml ?? undefined,
+            body.remoteSource,
         );
+
+        const data = errorHandler(result);
+        return {
+            response: data,
+        };
+    }
+
+    @Endpoint({
+        command: SyncSubscriptionTemplateCommand,
+        httpCode: HttpStatus.OK,
+        type: SyncTemplateResponseDto,
+    })
+    async syncTemplate(@Param() param: SyncTemplateParamDto): Promise<SyncTemplateResponseDto> {
+        const result = await this.subscriptionTemplateService.syncRemoteTemplate(param.uuid);
 
         const data = errorHandler(result);
         return {
@@ -135,6 +153,7 @@ export class SubscriptionTemplateController {
         command: DeleteSubscriptionTemplateCommand,
         httpCode: HttpStatus.NO_CONTENT,
     })
+    @ApiConflictResponse({ description: 'Subscription template changed during the request' })
     async deleteTemplate(@Param() param: DeleteSubscriptionTemplateParamDto) {
         const result = await this.subscriptionTemplateService.deleteTemplate(param.uuid);
 
@@ -176,5 +195,4 @@ export class SubscriptionTemplateController {
             response: data,
         };
     }
-
 }
