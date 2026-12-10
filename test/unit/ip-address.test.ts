@@ -81,6 +81,8 @@ describe('isPublicIp', () => {
             '2002:7f00:0001::1', // 6to4 embedding 127.0.0.1
             '3fff::1', // RFC 9637 documentation
             '64:ff9b::127.0.0.1', // NAT64
+            '1000::1', // Outside 2000::/3 Global Unicast
+            '4000::1', // Outside 2000::/3 Global Unicast
             '::ffff:127.0.0.1',
             '::ffff:10.0.0.1',
             '::ffff:169.254.169.254',
@@ -88,6 +90,10 @@ describe('isPublicIp', () => {
             '::ffff:192.168.1.1',
             '::ffff:7f00:1',
             '::ffff:a9fe:a9fe',
+            '0177.0.0.1', // Octal IPv4 literal
+            '2130706433', // Integer IPv4 literal
+            '0x7f000001', // Hex IPv4 literal
+            '127.1', // Shorthand IPv4 literal
             '',
             'not-an-ip',
             ' 1.1.1.1',

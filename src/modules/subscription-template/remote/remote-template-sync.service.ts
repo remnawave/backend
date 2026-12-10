@@ -138,14 +138,14 @@ export class RemoteTemplateSyncService {
             return fail(ERRORS.REMOTE_TEMPLATE_NOT_CONFIGURED);
         }
 
-        if (options.trigger === 'manual') {
-            if (this.activeManualSyncs >= MAX_CONCURRENT_MANUAL_SYNCS) {
-                return fail(ERRORS.REMOTE_TEMPLATE_SYNC_RATE_LIMITED);
-            }
-            const allowed = await this.checkManualSyncRateLimit(uuid);
-            if (!allowed) {
-                return fail(ERRORS.REMOTE_TEMPLATE_SYNC_RATE_LIMITED);
-            }
+        if (this.inFlightTemplates.has(uuid)) {
+            return options.trigger === 'manual'
+                ? fail(ERRORS.REMOTE_TEMPLATE_SYNC_IN_PROGRESS)
+                : ok(null);
+        }
+
+        if (options.trigger === 'manual' && this.activeManualSyncs >= MAX_CONCURRENT_MANUAL_SYNCS) {
+            return fail(ERRORS.REMOTE_TEMPLATE_SYNC_RATE_LIMITED);
         }
 
         if (
@@ -155,12 +155,6 @@ export class RemoteTemplateSyncService {
             Date.now() - initial.remoteLastCheckedAt.getTime() < STALE_SYNCING_MS
         ) {
             return ok(null);
-        }
-
-        if (this.inFlightTemplates.has(uuid)) {
-            return options.trigger === 'manual'
-                ? fail(ERRORS.REMOTE_TEMPLATE_SYNC_IN_PROGRESS)
-                : ok(null);
         }
 
         this.inFlightTemplates.add(uuid);
@@ -173,6 +167,13 @@ export class RemoteTemplateSyncService {
         let hasRedisLock = false;
 
         try {
+            if (options.trigger === 'manual') {
+                const allowed = await this.checkManualSyncRateLimit(uuid);
+                if (!allowed) {
+                    return fail(ERRORS.REMOTE_TEMPLATE_SYNC_RATE_LIMITED);
+                }
+            }
+
             try {
                 hasRedisLock = await withRedisTimeout(
                     this.rawCacheService.acquireLock(lockKey, lockToken, LOCK_TTL_SECONDS),
@@ -189,7 +190,7 @@ export class RemoteTemplateSyncService {
                 );
             }
 
-            return await this.executeSyncUnderLock(initial, options.trigger);
+            return await this.executeSyncUnderLock(uuid, options.trigger);
         } catch (error) {
             this.logger.error(
                 `Unexpected error syncing remote template ${uuid}: ${sanitizeRemoteSyncError(error)}`,
@@ -212,18 +213,44 @@ export class RemoteTemplateSyncService {
     }
 
     private async executeSyncUnderLock(
-        snapshot: SubscriptionTemplateEntity,
+        uuid: string,
         trigger: 'manual' | 'scheduled',
     ): Promise<TResult<BaseTemplateResponseModel | null>> {
+        // Reload fresh state after lock acquisition so ETag, revision, failure count, and due time are current.
+        const snapshot = await this.subscriptionTemplateRepository.findByUUID(uuid);
+        if (!snapshot) {
+            return trigger === 'manual' ? fail(ERRORS.SUBSCRIPTION_TEMPLATE_NOT_FOUND) : ok(null);
+        }
+        if (snapshot.templateType !== SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON) {
+            return trigger === 'manual'
+                ? fail(ERRORS.REMOTE_TEMPLATE_ONLY_FOR_XRAY_JSON)
+                : ok(null);
+        }
         const expectedRemoteUrl = snapshot.remoteUrl;
         if (!expectedRemoteUrl) {
-            return fail(ERRORS.REMOTE_TEMPLATE_NOT_CONFIGURED);
+            return trigger === 'manual' ? fail(ERRORS.REMOTE_TEMPLATE_NOT_CONFIGURED) : ok(null);
+        }
+
+        const staleSyncingBefore = new Date(Date.now() - STALE_SYNCING_MS);
+        if (trigger === 'scheduled') {
+            const isSyncing = snapshot.remoteStatus === REMOTE_TEMPLATE_SYNC_STATUS.SYNCING;
+            const isStale =
+                !snapshot.remoteLastCheckedAt || snapshot.remoteLastCheckedAt <= staleSyncingBefore;
+            if (isSyncing && !isStale) {
+                return ok(null);
+            }
+            if (
+                !isSyncing &&
+                snapshot.remoteNextSyncAt &&
+                snapshot.remoteNextSyncAt.getTime() > Date.now()
+            ) {
+                return ok(null);
+            }
         }
 
         const expectedRevision = snapshot.remoteRevision;
         const intervalMinutes =
             snapshot.remoteUpdateIntervalMinutes ?? REMOTE_TEMPLATE_UPDATE_INTERVAL_MINUTES.DEFAULT;
-        const staleSyncingBefore = new Date(Date.now() - STALE_SYNCING_MS);
         const claimedAt = new Date();
 
         const markSyncingResult =
@@ -256,18 +283,21 @@ export class RemoteTemplateSyncService {
             remoteLastCheckedAt: claimedAt,
         };
 
+        const failSync = (errorMessage: string) =>
+            this.recordFailure({
+                snapshot,
+                expectedRemoteUrl,
+                expectedRevision,
+                claimFencingWhere,
+                intervalMinutes,
+                errorMessage,
+                trigger,
+            });
+
         try {
             const urlCheck = validateAndNormalizeRemoteTemplateUrl(expectedRemoteUrl);
             if (!urlCheck.ok) {
-                return await this.recordFailure({
-                    snapshot,
-                    expectedRemoteUrl,
-                    expectedRevision,
-                    claimFencingWhere,
-                    intervalMinutes,
-                    errorMessage: urlCheck.reason,
-                    trigger,
-                });
+                return await failSync(urlCheck.reason);
             }
 
             const fetchResult = await this.secureRemoteFetcher.fetch(urlCheck.fetchUrl, {
@@ -279,15 +309,7 @@ export class RemoteTemplateSyncService {
                 this.logger.warn(
                     `Remote template fetch failed for ${snapshot.uuid} (${sanitizeUrlForLog(urlCheck.fetchUrl)}): ${fetchResult.code} - ${fetchResult.message}`,
                 );
-                return await this.recordFailure({
-                    snapshot,
-                    expectedRemoteUrl,
-                    expectedRevision,
-                    claimFencingWhere,
-                    intervalMinutes,
-                    errorMessage: fetchResult.message,
-                    trigger,
-                });
+                return await failSync(fetchResult.message);
             }
 
             const now = new Date();
@@ -322,31 +344,12 @@ export class RemoteTemplateSyncService {
 
             const parsed = safeParseJsonObject(fetchResult.bodyText);
             if (!parsed.ok) {
-                return await this.recordFailure({
-                    snapshot,
-                    expectedRemoteUrl,
-                    expectedRevision,
-                    claimFencingWhere,
-                    intervalMinutes,
-                    errorMessage: parsed.reason,
-                    trigger,
-                });
+                return await failSync(parsed.reason);
             }
 
-            const validation = validateXrayJsonTemplate(parsed.value, {
-                strictReferences: true,
-                requireRecognizedSection: true,
-            });
+            const validation = validateXrayJsonTemplate(parsed.value);
             if (!validation.ok) {
-                return await this.recordFailure({
-                    snapshot,
-                    expectedRemoteUrl,
-                    expectedRevision,
-                    claimFencingWhere,
-                    intervalMinutes,
-                    errorMessage: validation.reason,
-                    trigger,
-                });
+                return await failSync(validation.reason);
             }
 
             const newSha256 = computeCanonicalJsonSha256(parsed.value);
@@ -355,6 +358,11 @@ export class RemoteTemplateSyncService {
                 (snapshot.templateJson ? computeCanonicalJsonSha256(snapshot.templateJson) : null);
 
             const contentChanged = !snapshot.templateJson || newSha256 !== existingSha256;
+            const externalSquadUuids = contentChanged
+                ? await this.subscriptionTemplateRepository.findExternalSquadUuidsByTemplateUuid(
+                      snapshot.uuid,
+                  )
+                : [];
 
             const casSuccess =
                 await this.subscriptionTemplateRepository.updateRemoteSyncStateIfUnchanged({
@@ -393,6 +401,8 @@ export class RemoteTemplateSyncService {
                     uuid: casSuccess.template.uuid,
                     templateType: casSuccess.template.templateType,
                     names: [snapshot.name, casSuccess.template.name],
+                    externalSquadUuids,
+                    repopulateGuardDelayMs: 250,
                 });
             }
 
@@ -403,15 +413,9 @@ export class RemoteTemplateSyncService {
                 `Unexpected error during claimed sync for ${snapshot.uuid}: ${sanitized}`,
             );
             try {
-                return await this.recordFailure({
-                    snapshot,
-                    expectedRemoteUrl,
-                    expectedRevision,
-                    claimFencingWhere,
-                    intervalMinutes,
-                    errorMessage: sanitized,
-                    trigger,
-                });
+                return await failSync(
+                    'Unexpected internal error during remote template synchronization',
+                );
             } catch {
                 return fail(ERRORS.SYNC_REMOTE_SUBSCRIPTION_TEMPLATE_ERROR);
             }

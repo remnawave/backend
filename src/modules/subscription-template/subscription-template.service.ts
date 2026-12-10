@@ -27,14 +27,10 @@ import { SubscriptionTemplateEntity } from './entities/subscription-template.ent
 import { BaseTemplateResponseModel } from './models/base-template.response.model';
 import { GetSubscriptionTemplatesResponseModel } from './models/get-templates.response.model';
 import {
-    checkObjectSafety,
     computeNextSyncAt,
-    isSafeRegexPattern,
     isValidRemoteUpdateIntervalMinutes,
     RemoteTemplateSyncService,
-    sanitizeRemoteSyncError,
     validateAndNormalizeRemoteTemplateUrl,
-    validateXrayJsonTemplate,
 } from './remote';
 import { SubscriptionTemplateRepository } from './repositories/subscription-template.repository';
 import { SubscriptionTemplateCacheService } from './subscription-template-cache.service';
@@ -140,13 +136,6 @@ export class SubscriptionTemplateService {
                 return fail(ERRORS.REMOTE_TEMPLATE_CANNOT_BE_EDITED_MANUALLY);
             }
 
-            if (isJsonTemplate && templateJson && typeof templateJson === 'object') {
-                const safetyError = checkObjectSafety(templateJson);
-                if (safetyError) {
-                    return fail(ERRORS.INVALID_XRAY_JSON_TEMPLATE.withMessage(safetyError));
-                }
-            }
-
             if (
                 isJsonTemplate &&
                 templateJson &&
@@ -161,13 +150,16 @@ export class SubscriptionTemplateService {
                     if (
                         (injector.selector.type === 'remarkRegex' ||
                             injector.selector.type === 'tagRegex') &&
-                        typeof injector.selector.pattern === 'string' &&
-                        !isSafeRegexPattern(injector.selector.pattern)
+                        typeof injector.selector.pattern === 'string'
                     ) {
-                        this.logger.error(
-                            `Invalid or unsafe regex pattern for injectHosts entry: ${sanitizeRemoteSyncError(injector.selector.pattern)}`,
-                        );
-                        return fail(ERRORS.INVALID_REMNAWAVE_INJECTOR);
+                        try {
+                            new RegExp(injector.selector.pattern);
+                        } catch (error: unknown) {
+                            this.logger.error(
+                                `Invalid regex pattern for injectHosts entry: ${injector.selector.pattern}, ${(error as Error).message}`,
+                            );
+                            return fail(ERRORS.INVALID_REMNAWAVE_INJECTOR);
+                        }
                     }
 
                     if (
@@ -176,25 +168,10 @@ export class SubscriptionTemplateService {
                         !injector.useHostTagAsTag
                     ) {
                         this.logger.error(
-                            'At least one of tagPrefix, useHostRemarkAsTag, or useHostTagAsTag must be provided for injectHosts entry',
+                            `At least one of tagPrefix, useHostRemarkAsTag, or useHostTagAsTag must be provided for injectHosts entry: ${JSON.stringify(injector)}`,
                         );
                         return fail(ERRORS.INVALID_REMNAWAVE_INJECTOR);
                     }
-                }
-            }
-
-            if (
-                template.templateType === SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON &&
-                templateJson !== undefined
-            ) {
-                const xrayValidation = validateXrayJsonTemplate(templateJson, {
-                    strictReferences: false,
-                    requireRecognizedSection: false,
-                });
-                if (!xrayValidation.ok) {
-                    return fail(
-                        ERRORS.INVALID_XRAY_JSON_TEMPLATE.withMessage(xrayValidation.reason),
-                    );
                 }
             }
 

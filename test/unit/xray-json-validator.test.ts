@@ -93,88 +93,32 @@ describe('xray-json-template.validator', () => {
         assert.deepEqual(validBalancer, { ok: true });
     });
 
-    it('validates Remnawave Injector templates cleanly', () => {
-        const validInjector = validateXrayJsonTemplate({
-            outbounds: [{ tag: 'direct', protocol: 'freedom' }],
-            routing: {
-                rules: [{ type: 'field', outboundTag: 'nl-1' }],
-            },
-            remnawave: {
-                addVirtualHostAsOutbound: true,
-                injectHosts: [
-                    {
-                        selector: { type: 'tagRegex', pattern: '^NL' },
-                        selectFrom: 'ALL',
-                        tagPrefix: 'nl',
-                    },
-                ],
-            },
-        });
-        assert.deepEqual(validInjector, { ok: true });
-
-        // Without addVirtualHostAsOutbound, an outbound named "proxy" is allowed
-        const validInjectorNoProxy = validateXrayJsonTemplate({
-            outbounds: [{ tag: 'proxy', protocol: 'freedom' }],
-            remnawave: {
-                addVirtualHostAsOutbound: false,
-                injectHosts: [
-                    {
-                        selector: { type: 'sameTagAsRecipient' },
-                        useHostRemarkAsTag: true,
-                    },
-                ],
-            },
-        });
-        assert.deepEqual(validInjectorNoProxy, { ok: true });
-
-        const invalidRegex = validateXrayJsonTemplate({
-            outbounds: [],
-            remnawave: {
-                injectHosts: [
-                    {
-                        selector: { type: 'remarkRegex', pattern: '[unclosed' },
-                        tagPrefix: 'node',
-                    },
-                ],
-            },
-        });
-        assert.equal(invalidRegex.ok, false);
-
-        for (const unsafePattern of [
-            '^(a+)+$',
-            '(a*)*b',
-            '(a|b+)+',
-            '(?=lookahead)a',
-            '([a-z])\\1+',
-        ]) {
-            const unsafeRes = validateXrayJsonTemplate({
-                outbounds: [],
+    it('rejects remnawave injector blocks in remote templates for MVP safety', () => {
+        for (const payload of [
+            {
+                outbounds: [{ tag: 'direct', protocol: 'freedom' }],
                 remnawave: {
+                    addVirtualHostAsOutbound: true,
                     injectHosts: [
                         {
-                            selector: { type: 'tagRegex', pattern: unsafePattern },
-                            tagPrefix: 'node',
+                            selector: { type: 'tagRegex', pattern: '^NL' },
+                            selectFrom: 'ALL',
+                            tagPrefix: 'nl',
                         },
                     ],
                 },
-            });
-            assert.equal(
-                unsafeRes.ok,
-                false,
-                `Expected ReDoS/unsafe regex rejection for ${unsafePattern}`,
-            );
-        }
-
-        const tooManyInjectors = validateXrayJsonTemplate({
-            outbounds: [],
-            remnawave: {
-                injectHosts: Array.from({ length: 51 }, (_, i) => ({
-                    selector: { type: 'sameTagAsRecipient' as const },
-                    tagPrefix: `p-${i}`,
-                })),
             },
-        });
-        assert.equal(tooManyInjectors.ok, false);
+            {
+                outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+                remnawave: { addVirtualHostAsOutbound: false },
+            },
+        ]) {
+            const res = validateXrayJsonTemplate(payload);
+            assert.equal(res.ok, false);
+            if (!res.ok) {
+                assert.match(res.reason, /remnawave/i);
+            }
+        }
     });
 
     it('rejects NUL bytes and excessive JSON nesting depth', () => {

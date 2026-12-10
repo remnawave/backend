@@ -1330,18 +1330,8 @@ export const ERRORS = {
         message: 'Too many manual sync requests. Please try again shortly.',
         httpCode: 429,
     },
-    INVALID_XRAY_JSON_TEMPLATE: {
-        code: 'A265',
-        message: 'Invalid Xray JSON template',
-        httpCode: 400,
-        withMessage: (message: string) => ({
-            code: 'A265',
-            message,
-            httpCode: 400,
-        }),
-    },
     SYNC_REMOTE_SUBSCRIPTION_TEMPLATE_ERROR: {
-        code: 'A266',
+        code: 'A265',
         message: 'Failed to synchronize remote subscription template',
         httpCode: 500,
     },

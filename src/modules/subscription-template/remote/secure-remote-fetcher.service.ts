@@ -73,12 +73,7 @@ export type RemoteFetchResult =
           lastModified: string | null;
           finalUrl: string;
       }
-    | {
-          ok: false;
-          code: RemoteFetchFailureCode;
-          message: string;
-          httpStatus?: number;
-      };
+    | { ok: false; code: RemoteFetchFailureCode; message: string; httpStatus?: number };
 
 class FetchFailureError extends Error {
     constructor(
@@ -91,7 +86,6 @@ class FetchFailureError extends Error {
 }
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
-
 const TLS_ERROR_CODES = new Set([
     'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
     'CERT_HAS_EXPIRED',
@@ -106,9 +100,7 @@ const TLS_ERROR_CODES = new Set([
 function isPrintableAscii(value: string): boolean {
     for (let i = 0; i < value.length; i += 1) {
         const code = value.charCodeAt(i);
-        if (code < 0x20 || code > 0x7e) {
-            return false;
-        }
+        if (code < 0x20 || code > 0x7e) return false;
     }
     return true;
 }
@@ -124,20 +116,10 @@ function pickHeaderString(
             : Array.isArray(value) && typeof value[0] === 'string'
               ? value[0]
               : null;
-
-    if (!raw) {
+    const trimmed = raw?.trim();
+    if (!trimmed || (requirePrintableAscii && !isPrintableAscii(trimmed))) {
         return null;
     }
-
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) {
-        return null;
-    }
-
-    if (requirePrintableAscii && !isPrintableAscii(trimmed)) {
-        return null;
-    }
-
     return trimmed.slice(0, maxLength);
 }
 
@@ -145,7 +127,6 @@ function classifyNetworkError(err: unknown): { code: RemoteFetchFailureCode; mes
     if (err instanceof FetchFailureError) {
         return { code: err.code, message: err.message };
     }
-
     const code =
         typeof err === 'object' && err !== null && 'code' in err
             ? String((err as { code?: unknown }).code)
@@ -157,20 +138,76 @@ function classifyNetworkError(err: unknown): { code: RemoteFetchFailureCode; mes
             message: 'Remote template exceeds maximum allowed decompressed size',
         };
     }
-
     if (code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT' || code === 'ABORT_ERR') {
         return { code: 'TIMEOUT', message: 'Remote template request timed out' };
     }
-
     if (TLS_ERROR_CODES.has(code) || code.startsWith('ERR_TLS_') || code.startsWith('ERR_SSL_')) {
         return { code: 'TLS_ERROR', message: 'TLS certificate validation failed for remote host' };
     }
-
     if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'EAI_FAIL' || code === 'ENODATA') {
         return { code: 'DNS_ERROR', message: 'Failed to resolve remote template hostname' };
     }
-
     return { code: 'NETWORK_ERROR', message: 'Failed to connect to remote template server' };
+}
+
+function failFetch(
+    code: RemoteFetchFailureCode,
+    message: string,
+    httpStatus?: number,
+): RemoteFetchResult {
+    return httpStatus !== undefined
+        ? { ok: false, code, message, httpStatus }
+        : { ok: false, code, message };
+}
+
+function createPinnedLookup(validatedAddresses: LookupAddress[]): typeof dns.lookup {
+    return ((
+        _hostname: string,
+        lookupOpts:
+            | LookupOptions
+            | ((err: NodeJS.ErrnoException | null, address: string, family: number) => void),
+        callback?: unknown,
+    ) => {
+        const cb = typeof lookupOpts === 'function' ? lookupOpts : callback;
+        const optsObj = (
+            typeof lookupOpts === 'object' && lookupOpts !== null ? lookupOpts : {}
+        ) as { all?: boolean; family?: number };
+        if (typeof cb !== 'function') return;
+
+        const matching =
+            optsObj.family === 4 || optsObj.family === 6
+                ? validatedAddresses.filter((a) => a.family === optsObj.family)
+                : validatedAddresses;
+
+        // Deliver via nextTick so socket.once('lookup', ...) attaches before callback runs.
+        process.nextTick(() => {
+            if (matching.length === 0) {
+                const err = Object.assign(new Error('No address for requested family'), {
+                    code: 'ENOTFOUND',
+                });
+                if (optsObj.all) {
+                    (cb as (err: NodeJS.ErrnoException, addrs: LookupAddress[]) => void)(err, []);
+                } else {
+                    (cb as (err: NodeJS.ErrnoException, addr: string, family: number) => void)(
+                        err,
+                        '',
+                        0,
+                    );
+                }
+                return;
+            }
+            if (optsObj.all) {
+                (cb as (err: null, addresses: LookupAddress[]) => void)(null, matching);
+                return;
+            }
+            const chosen = matching[0];
+            (cb as (err: null, address: string, family: number) => void)(
+                null,
+                chosen.address,
+                chosen.family,
+            );
+        });
+    }) as unknown as typeof dns.lookup;
 }
 
 @Injectable()
@@ -204,46 +241,41 @@ export class SecureRemoteFetcherService {
     ): Promise<RemoteFetchResult> {
         const deadlineAt = Date.now() + this.timeoutMs;
         const visitedUrls = new Set<string>();
-
         let currentUrl = targetUrl;
         let initialOrigin: string | null = null;
 
         for (let hop = 0; hop <= this.maxRedirects; hop += 1) {
             const remainingMs = deadlineAt - Date.now();
             if (remainingMs <= 0) {
-                return { ok: false, code: 'TIMEOUT', message: 'Remote template request timed out' };
+                return failFetch('TIMEOUT', 'Remote template request timed out');
             }
 
             const validatedUrl = validateAndNormalizeRemoteTemplateUrl(currentUrl);
             if (!validatedUrl.ok) {
-                return { ok: false, code: 'SSRF_BLOCKED', message: validatedUrl.reason };
+                return failFetch('SSRF_BLOCKED', validatedUrl.reason);
             }
 
             if (visitedUrls.has(validatedUrl.fetchUrl)) {
-                return {
-                    ok: false,
-                    code: 'REDIRECT_ERROR',
-                    message: 'Redirect loop detected while fetching remote template',
-                };
+                return failFetch(
+                    'REDIRECT_ERROR',
+                    'Redirect loop detected while fetching remote template',
+                );
             }
             visitedUrls.add(validatedUrl.fetchUrl);
 
             const parsed = new URL(validatedUrl.fetchUrl);
-            if (initialOrigin === null) {
-                initialOrigin = parsed.origin;
-            }
-
+            initialOrigin ??= parsed.origin;
             const bareHost = stripBracketsAndTrailingDots(parsed.hostname);
-            let validatedAddresses: LookupAddress[];
 
+            let validatedAddresses: LookupAddress[];
             try {
                 validatedAddresses = await this.resolveAndValidateHost(
                     bareHost,
                     Math.min(this.dnsTimeoutMs, remainingMs),
                 );
             } catch (err) {
-                const classified = classifyNetworkError(err);
-                return { ok: false, code: classified.code, message: classified.message };
+                const { code, message } = classifyNetworkError(err);
+                return failFetch(code, message);
             }
 
             const sendConditionals = parsed.origin === initialOrigin;
@@ -253,38 +285,30 @@ export class SecureRemoteFetcherService {
                 lastModified: sendConditionals ? (options?.lastModified ?? null) : null,
             });
 
-            if (hopResult.kind === 'redirect') {
-                if (hop >= this.maxRedirects) {
-                    return {
-                        ok: false,
-                        code: 'REDIRECT_ERROR',
-                        message: `Exceeded maximum redirect limit (${this.maxRedirects})`,
-                    };
-                }
-
-                let nextUrl: URL;
-                try {
-                    nextUrl = new URL(hopResult.location, validatedUrl.fetchUrl);
-                } catch {
-                    return {
-                        ok: false,
-                        code: 'REDIRECT_ERROR',
-                        message: 'Remote server returned an invalid redirect location',
-                    };
-                }
-
-                currentUrl = nextUrl.toString();
-                continue;
+            if (hopResult.kind !== 'redirect') {
+                return hopResult.result;
+            }
+            if (hop >= this.maxRedirects) {
+                return failFetch(
+                    'REDIRECT_ERROR',
+                    `Exceeded maximum redirect limit (${this.maxRedirects})`,
+                );
             }
 
-            return hopResult.result;
+            try {
+                currentUrl = new URL(hopResult.location, validatedUrl.fetchUrl).toString();
+            } catch {
+                return failFetch(
+                    'REDIRECT_ERROR',
+                    'Remote server returned an invalid redirect location',
+                );
+            }
         }
 
-        return {
-            ok: false,
-            code: 'REDIRECT_ERROR',
-            message: `Exceeded maximum redirect limit (${this.maxRedirects})`,
-        };
+        return failFetch(
+            'REDIRECT_ERROR',
+            `Exceeded maximum redirect limit (${this.maxRedirects})`,
+        );
     }
 
     private async resolveAndValidateHost(
@@ -304,25 +328,21 @@ export class SecureRemoteFetcherService {
 
         let timer: ReturnType<typeof setTimeout> | undefined;
         let addresses: LookupAddress[];
-
         try {
             addresses = await Promise.race([
                 this.dnsLookup(bareHost, { all: true, verbatim: true }),
                 new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => {
-                        reject(new FetchFailureError('TIMEOUT', 'DNS resolution timed out'));
-                    }, timeoutMs);
+                    timer = setTimeout(
+                        () => reject(new FetchFailureError('TIMEOUT', 'DNS resolution timed out')),
+                        timeoutMs,
+                    );
                 }),
             ]);
         } catch (err) {
-            if (err instanceof FetchFailureError) {
-                throw err;
-            }
+            if (err instanceof FetchFailureError) throw err;
             throw new FetchFailureError('DNS_ERROR', 'Failed to resolve remote template hostname');
         } finally {
-            if (timer) {
-                clearTimeout(timer);
-            }
+            if (timer) clearTimeout(timer);
         }
 
         if (!Array.isArray(addresses) || addresses.length === 0) {
@@ -351,11 +371,7 @@ export class SecureRemoteFetcherService {
         parsed: URL,
         bareHost: string,
         validatedAddresses: LookupAddress[],
-        opts: {
-            deadlineAt: number;
-            etag: string | null;
-            lastModified: string | null;
-        },
+        opts: { deadlineAt: number; etag: string | null; lastModified: string | null },
     ): Promise<
         { kind: 'redirect'; location: string } | { kind: 'done'; result: RemoteFetchResult }
     > {
@@ -364,11 +380,7 @@ export class SecureRemoteFetcherService {
             if (remainingMs <= 0) {
                 resolve({
                     kind: 'done',
-                    result: {
-                        ok: false,
-                        code: 'TIMEOUT',
-                        message: 'Remote template request timed out',
-                    },
+                    result: failFetch('TIMEOUT', 'Remote template request timed out'),
                 });
                 return;
             }
@@ -380,24 +392,14 @@ export class SecureRemoteFetcherService {
             let activeDecompressor: Transform | null = null;
 
             const cleanupStreams = () => {
-                if (activeRes && activeWireLimiter) {
-                    activeRes.unpipe(activeWireLimiter);
-                }
-                if (activeWireLimiter && activeDecompressor) {
+                if (activeRes && activeWireLimiter) activeRes.unpipe(activeWireLimiter);
+                if (activeWireLimiter && activeDecompressor)
                     activeWireLimiter.unpipe(activeDecompressor);
-                }
-                if (activeDecompressor && !activeDecompressor.destroyed) {
+                if (activeDecompressor && !activeDecompressor.destroyed)
                     activeDecompressor.destroy();
-                }
-                if (activeWireLimiter && !activeWireLimiter.destroyed) {
-                    activeWireLimiter.destroy();
-                }
-                if (activeRes && !activeRes.destroyed) {
-                    activeRes.destroy();
-                }
-                if (activeReq && !activeReq.destroyed) {
-                    activeReq.destroy();
-                }
+                if (activeWireLimiter && !activeWireLimiter.destroyed) activeWireLimiter.destroy();
+                if (activeRes && !activeRes.destroyed) activeRes.destroy();
+                if (activeReq && !activeReq.destroyed) activeReq.destroy();
             };
 
             const finishDone = (result: RemoteFetchResult) => {
@@ -416,80 +418,17 @@ export class SecureRemoteFetcherService {
                 resolve({ kind: 'redirect', location });
             };
 
+            const failFromError = (err: unknown) => {
+                const { code, message } = classifyNetworkError(err);
+                finishDone(failFetch(code, message));
+            };
+
             const deadlineTimer = setTimeout(() => {
                 this.logger.warn(
                     `Remote template fetch timed out for ${sanitizeUrlForLog(parsed.toString())}`,
                 );
-                finishDone({
-                    ok: false,
-                    code: 'TIMEOUT',
-                    message: 'Remote template request timed out',
-                });
+                finishDone(failFetch('TIMEOUT', 'Remote template request timed out'));
             }, remainingMs);
-
-            // Pin DNS resolution asynchronously to the validated addresses to prevent DNS rebinding
-            // and allow socket.once('lookup', ...) listeners to attach before callback delivery.
-            const pinnedLookup = ((
-                _hostname: string,
-                lookupOpts:
-                    | LookupOptions
-                    | ((
-                          err: NodeJS.ErrnoException | null,
-                          address: string,
-                          family: number,
-                      ) => void),
-                callback?: unknown,
-            ) => {
-                const cb = typeof lookupOpts === 'function' ? lookupOpts : callback;
-                const optsObj = (
-                    typeof lookupOpts === 'object' && lookupOpts !== null ? lookupOpts : {}
-                ) as { all?: boolean; family?: number };
-
-                if (typeof cb !== 'function') {
-                    return;
-                }
-
-                const requestedFamily = optsObj.family;
-                const matching =
-                    requestedFamily === 4 || requestedFamily === 6
-                        ? validatedAddresses.filter((a) => a.family === requestedFamily)
-                        : validatedAddresses;
-
-                process.nextTick(() => {
-                    if (matching.length === 0) {
-                        const err = Object.assign(new Error('No address for requested family'), {
-                            code: 'ENOTFOUND',
-                        });
-                        if (optsObj.all) {
-                            (cb as (err: NodeJS.ErrnoException, addrs: LookupAddress[]) => void)(
-                                err,
-                                [],
-                            );
-                        } else {
-                            (
-                                cb as (
-                                    err: NodeJS.ErrnoException,
-                                    addr: string,
-                                    family: number,
-                                ) => void
-                            )(err, '', 0);
-                        }
-                        return;
-                    }
-
-                    if (optsObj.all) {
-                        (cb as (err: null, addresses: LookupAddress[]) => void)(null, matching);
-                        return;
-                    }
-
-                    const chosen = matching[0];
-                    (cb as (err: null, address: string, family: number) => void)(
-                        null,
-                        chosen.address,
-                        chosen.family,
-                    );
-                });
-            }) as unknown as typeof dns.lookup;
 
             const headers: Record<string, string> = {
                 'User-Agent': 'Remnawave-RemoteTemplateSync/1.0',
@@ -497,213 +436,194 @@ export class SecureRemoteFetcherService {
                 'Accept-Encoding': 'gzip, deflate, br',
                 Connection: 'close',
             };
-
-            if (opts.etag && isPrintableAscii(opts.etag)) {
-                headers['If-None-Match'] = opts.etag;
-            }
+            if (opts.etag && isPrintableAscii(opts.etag)) headers['If-None-Match'] = opts.etag;
             if (opts.lastModified && isPrintableAscii(opts.lastModified)) {
                 headers['If-Modified-Since'] = opts.lastModified;
             }
 
-            const requestOptions: RequestOptions = {
-                protocol: 'https:',
-                hostname: bareHost,
-                port: parsed.port ? Number(parsed.port) : 443,
-                path: `${parsed.pathname}${parsed.search}`,
-                method: 'GET',
-                agent: false, // Bypass global pool and avoid proxy env variables
-                lookup: pinnedLookup,
-                rejectUnauthorized: true,
-                servername: isIP(bareHost) === 0 ? bareHost : undefined,
-                headers,
-            };
-
             try {
-                activeReq = this.httpsRequest(requestOptions, (res) => {
-                    activeRes = res;
+                activeReq = this.httpsRequest(
+                    {
+                        protocol: 'https:',
+                        hostname: bareHost,
+                        port: parsed.port ? Number(parsed.port) : 443,
+                        path: `${parsed.pathname}${parsed.search}`,
+                        method: 'GET',
+                        agent: false, // Bypass global agent and env HTTP(S)_PROXY
+                        lookup: createPinnedLookup(validatedAddresses),
+                        rejectUnauthorized: true,
+                        servername: isIP(bareHost) === 0 ? bareHost : undefined,
+                        headers,
+                    },
+                    (res) => {
+                        activeRes = res;
+                        res.on('error', failFromError);
 
-                    res.on('error', (err) => {
-                        const classified = classifyNetworkError(err);
-                        finishDone({
-                            ok: false,
-                            code: classified.code,
-                            message: classified.message,
-                        });
-                    });
+                        const statusCode = res.statusCode ?? 0;
+                        if (REDIRECT_STATUS_CODES.has(statusCode)) {
+                            const location = pickHeaderString(
+                                res.headers.location,
+                                MAX_LOCATION_HEADER_LENGTH,
+                            );
+                            res.resume();
+                            if (!location) {
+                                finishDone(
+                                    failFetch(
+                                        'REDIRECT_ERROR',
+                                        `Remote server returned HTTP ${statusCode} without a Location header`,
+                                    ),
+                                );
+                                return;
+                            }
+                            finishRedirect(location);
+                            return;
+                        }
 
-                    const statusCode = res.statusCode ?? 0;
-
-                    if (REDIRECT_STATUS_CODES.has(statusCode)) {
-                        const locationHeader = pickHeaderString(
-                            res.headers.location,
-                            MAX_LOCATION_HEADER_LENGTH,
+                        const etag = pickHeaderString(
+                            res.headers.etag,
+                            MAX_ETAG_HEADER_LENGTH,
+                            true,
                         );
-                        res.resume();
-                        if (!locationHeader) {
+                        const lastModified = pickHeaderString(
+                            res.headers['last-modified'],
+                            MAX_LAST_MODIFIED_HEADER_LENGTH,
+                            true,
+                        );
+
+                        if (statusCode === 304) {
+                            res.resume();
                             finishDone({
-                                ok: false,
-                                code: 'REDIRECT_ERROR',
-                                message: `Remote server returned HTTP ${statusCode} without a Location header`,
+                                ok: true,
+                                status: 304,
+                                etag,
+                                lastModified,
+                                finalUrl: parsed.toString(),
                             });
                             return;
                         }
-                        finishRedirect(locationHeader);
-                        return;
-                    }
 
-                    const etag = pickHeaderString(res.headers.etag, MAX_ETAG_HEADER_LENGTH, true);
-                    const lastModified = pickHeaderString(
-                        res.headers['last-modified'],
-                        MAX_LAST_MODIFIED_HEADER_LENGTH,
-                        true,
-                    );
+                        if (statusCode !== 200) {
+                            res.resume();
+                            finishDone(
+                                failFetch(
+                                    'HTTP_ERROR',
+                                    `Remote server responded with HTTP ${statusCode}`,
+                                    statusCode,
+                                ),
+                            );
+                            return;
+                        }
 
-                    if (statusCode === 304) {
-                        res.resume();
-                        finishDone({
-                            ok: true,
-                            status: 304,
-                            etag,
-                            lastModified,
-                            finalUrl: parsed.toString(),
-                        });
-                        return;
-                    }
-
-                    if (statusCode !== 200) {
-                        res.resume();
-                        finishDone({
-                            ok: false,
-                            code: 'HTTP_ERROR',
-                            httpStatus: statusCode,
-                            message: `Remote server responded with HTTP ${statusCode}`,
-                        });
-                        return;
-                    }
-
-                    const contentLengthHeader = pickHeaderString(res.headers['content-length'], 32);
-                    if (contentLengthHeader) {
-                        const declaredLength = Number(contentLengthHeader);
+                        const declaredLength = Number(
+                            pickHeaderString(res.headers['content-length'], 32),
+                        );
                         if (Number.isFinite(declaredLength) && declaredLength > this.maxBytes) {
-                            finishDone({
-                                ok: false,
-                                code: 'SIZE_LIMIT_EXCEEDED',
-                                message: `Remote template exceeds maximum allowed size (${this.maxBytes} bytes)`,
-                            });
+                            finishDone(
+                                failFetch(
+                                    'SIZE_LIMIT_EXCEEDED',
+                                    `Remote template exceeds maximum allowed size (${this.maxBytes} bytes)`,
+                                ),
+                            );
                             return;
                         }
-                    }
 
-                    const rawEncoding = pickHeaderString(
-                        res.headers['content-encoding'],
-                        64,
-                    )?.toLowerCase();
-                    let decompressor: Transform | null = null;
-
-                    if (rawEncoding && rawEncoding !== 'identity') {
+                        const encoding = pickHeaderString(
+                            res.headers['content-encoding'],
+                            64,
+                        )?.toLowerCase();
                         const zlibOpts = { maxOutputLength: this.maxBytes + 1 };
-                        if (rawEncoding === 'gzip' || rawEncoding === 'x-gzip') {
-                            decompressor = zlib.createGunzip(zlibOpts);
-                        } else if (rawEncoding === 'deflate') {
-                            decompressor = zlib.createInflate(zlibOpts);
-                        } else if (rawEncoding === 'br') {
-                            decompressor = zlib.createBrotliDecompress(zlibOpts);
-                        } else {
-                            finishDone({
-                                ok: false,
-                                code: 'NETWORK_ERROR',
-                                message: 'Unsupported Content-Encoding from remote server',
-                            });
-                            return;
+                        let decompressor: Transform | null = null;
+                        if (encoding && encoding !== 'identity') {
+                            if (encoding === 'gzip' || encoding === 'x-gzip') {
+                                decompressor = zlib.createGunzip(zlibOpts);
+                            } else if (encoding === 'deflate') {
+                                decompressor = zlib.createInflate(zlibOpts);
+                            } else if (encoding === 'br') {
+                                decompressor = zlib.createBrotliDecompress(zlibOpts);
+                            } else {
+                                finishDone(
+                                    failFetch(
+                                        'NETWORK_ERROR',
+                                        'Unsupported Content-Encoding from remote server',
+                                    ),
+                                );
+                                return;
+                            }
                         }
-                    }
 
-                    let rawByteCount = 0;
-                    const maxBytes = this.maxBytes;
-                    const wireLimiter = new Transform({
-                        transform(chunk: Buffer, _encoding, cb) {
-                            rawByteCount += chunk.length;
-                            if (rawByteCount > maxBytes) {
-                                cb(
-                                    new FetchFailureError(
+                        let rawByteCount = 0;
+                        const maxBytes = this.maxBytes;
+                        const wireLimiter = new Transform({
+                            transform(chunk: Buffer, _enc, cb) {
+                                rawByteCount += chunk.length;
+                                if (rawByteCount > maxBytes) {
+                                    cb(
+                                        new FetchFailureError(
+                                            'SIZE_LIMIT_EXCEEDED',
+                                            `Remote template exceeds maximum allowed size (${maxBytes} bytes)`,
+                                        ),
+                                    );
+                                    return;
+                                }
+                                cb(null, chunk);
+                            },
+                        });
+                        activeWireLimiter = wireLimiter;
+                        activeDecompressor = decompressor;
+                        wireLimiter.on('error', failFromError);
+
+                        const outputStream: Transform = decompressor ?? wireLimiter;
+                        if (decompressor) {
+                            decompressor.on('error', (err) => {
+                                const classified = classifyNetworkError(err);
+                                finishDone(
+                                    classified.code === 'SIZE_LIMIT_EXCEEDED'
+                                        ? failFetch(
+                                              'SIZE_LIMIT_EXCEEDED',
+                                              `Remote template exceeds maximum allowed size (${maxBytes} bytes)`,
+                                          )
+                                        : failFetch(
+                                              'NETWORK_ERROR',
+                                              'Failed to decompress remote template response',
+                                          ),
+                                );
+                            });
+                        }
+
+                        let outputByteCount = 0;
+                        const chunks: Buffer[] = [];
+                        outputStream.on('data', (chunk: Buffer) => {
+                            if (settled) return;
+                            outputByteCount += chunk.length;
+                            if (outputByteCount > maxBytes) {
+                                finishDone(
+                                    failFetch(
                                         'SIZE_LIMIT_EXCEEDED',
                                         `Remote template exceeds maximum allowed size (${maxBytes} bytes)`,
                                     ),
                                 );
                                 return;
                             }
-                            cb(null, chunk);
-                        },
-                    });
-
-                    activeWireLimiter = wireLimiter;
-                    activeDecompressor = decompressor;
-
-                    wireLimiter.on('error', (err) => {
-                        const classified = classifyNetworkError(err);
-                        finishDone({
-                            ok: false,
-                            code: classified.code,
-                            message: classified.message,
+                            chunks.push(chunk);
                         });
-                    });
-
-                    const outputStream: Transform = decompressor ?? wireLimiter;
-                    if (decompressor) {
-                        decompressor.on('error', (err) => {
-                            const classified = classifyNetworkError(err);
+                        outputStream.on('end', () => {
+                            if (settled) return;
                             finishDone({
-                                ok: false,
-                                code:
-                                    classified.code === 'SIZE_LIMIT_EXCEEDED'
-                                        ? 'SIZE_LIMIT_EXCEEDED'
-                                        : 'NETWORK_ERROR',
-                                message:
-                                    classified.code === 'SIZE_LIMIT_EXCEEDED'
-                                        ? `Remote template exceeds maximum allowed size (${maxBytes} bytes)`
-                                        : 'Failed to decompress remote template response',
+                                ok: true,
+                                status: 200,
+                                bodyText: Buffer.concat(chunks).toString('utf8'),
+                                etag,
+                                lastModified,
+                                finalUrl: parsed.toString(),
                             });
                         });
-                    }
 
-                    let outputByteCount = 0;
-                    const chunks: Buffer[] = [];
-
-                    outputStream.on('data', (chunk: Buffer) => {
-                        if (settled) return;
-                        outputByteCount += chunk.length;
-                        if (outputByteCount > maxBytes) {
-                            finishDone({
-                                ok: false,
-                                code: 'SIZE_LIMIT_EXCEEDED',
-                                message: `Remote template exceeds maximum allowed size (${maxBytes} bytes)`,
-                            });
-                            return;
-                        }
-                        chunks.push(chunk);
-                    });
-
-                    outputStream.on('end', () => {
-                        if (settled) return;
-                        finishDone({
-                            ok: true,
-                            status: 200,
-                            bodyText: Buffer.concat(chunks).toString('utf8'),
-                            etag,
-                            lastModified,
-                            finalUrl: parsed.toString(),
-                        });
-                    });
-
-                    if (decompressor) {
-                        res.pipe(wireLimiter).pipe(decompressor);
-                    } else {
-                        res.pipe(wireLimiter);
-                    }
-                });
+                        if (decompressor) res.pipe(wireLimiter).pipe(decompressor);
+                        else res.pipe(wireLimiter);
+                    },
+                );
             } catch (err) {
-                const classified = classifyNetworkError(err);
-                finishDone({ ok: false, code: classified.code, message: classified.message });
+                failFromError(err);
                 return;
             }
 
@@ -713,32 +633,22 @@ export class SecureRemoteFetcherService {
                         this.logger.warn(
                             `Blocked remote socket at ${stage} for ${bareHost}: non-public remote IP`,
                         );
-                        finishDone({
-                            ok: false,
-                            code: 'SSRF_BLOCKED',
-                            message: 'Connection to a non-public IP address was blocked',
-                        });
+                        finishDone(
+                            failFetch(
+                                'SSRF_BLOCKED',
+                                'Connection to a non-public IP address was blocked',
+                            ),
+                        );
                     }
                 };
-
                 verifySocketAddress(socket.remoteAddress, 'socket');
-
-                socket.once('lookup', (_err, address) => {
-                    verifySocketAddress(address, 'lookup');
-                });
-                socket.once('connect', () => {
-                    verifySocketAddress(socket.remoteAddress, 'connect');
-                });
-                socket.once('secureConnect', () => {
-                    verifySocketAddress(socket.remoteAddress, 'secureConnect');
-                });
+                socket.once('lookup', (_err, address) => verifySocketAddress(address, 'lookup'));
+                socket.once('connect', () => verifySocketAddress(socket.remoteAddress, 'connect'));
+                socket.once('secureConnect', () =>
+                    verifySocketAddress(socket.remoteAddress, 'secureConnect'),
+                );
             });
-
-            activeReq.on('error', (err) => {
-                const classified = classifyNetworkError(err);
-                finishDone({ ok: false, code: classified.code, message: classified.message });
-            });
-
+            activeReq.on('error', failFromError);
             activeReq.end();
         });
     }

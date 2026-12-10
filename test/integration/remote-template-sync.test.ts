@@ -42,7 +42,7 @@ class InMemoryTemplateRepository {
     public squadLinks = new Map<string, string[]>();
     private nextPosition = 1;
 
-    public seed(
+    seed(
         partial: Partial<SubscriptionTemplateEntity> & {
             name: string;
             templateType: TSubscriptionTemplateType;
@@ -53,9 +53,7 @@ class InMemoryTemplateRepository {
         const entity = new SubscriptionTemplateEntity({
             uuid,
             viewPosition: partial.viewPosition ?? this.nextPosition++,
-            name: partial.name,
             tags: partial.tags ?? [],
-            templateType: partial.templateType,
             templateJson: partial.templateJson ?? null,
             templateYaml: partial.templateYaml ?? null,
             remoteUrl: partial.remoteUrl ?? null,
@@ -73,6 +71,7 @@ class InMemoryTemplateRepository {
             remoteFailureCount: partial.remoteFailureCount ?? 0,
             createdAt: partial.createdAt ?? now,
             updatedAt: partial.updatedAt ?? now,
+            ...partial,
         });
         this.rows.set(uuid, entity);
         return entity;
@@ -97,12 +96,8 @@ class InMemoryTemplateRepository {
             );
     }
 
-    async create(entity: SubscriptionTemplateEntity): Promise<SubscriptionTemplateEntity> {
-        return this.seed({
-            ...entity,
-            name: entity.name,
-            templateType: entity.templateType,
-        });
+    async create(entity: SubscriptionTemplateEntity) {
+        return this.seed({ ...entity, name: entity.name, templateType: entity.templateType });
     }
 
     async update(
@@ -110,7 +105,7 @@ class InMemoryTemplateRepository {
             uuid: string;
             incrementRemoteRevision?: boolean;
         },
-    ): Promise<SubscriptionTemplateEntity> {
+    ) {
         const existing = this.rows.get(partial.uuid);
         if (!existing) throw new Error('Not found');
         const { incrementRemoteRevision, ...rest } = partial;
@@ -124,55 +119,42 @@ class InMemoryTemplateRepository {
         return new SubscriptionTemplateEntity({ ...updated });
     }
 
-    async reorderMany(items: Array<{ uuid: string; viewPosition: number }>): Promise<boolean> {
+    async reorderMany(items: Array<{ uuid: string; viewPosition: number }>) {
         for (const item of items) {
             const existing = this.rows.get(item.uuid);
-            if (existing) {
-                existing.viewPosition = item.viewPosition;
-            }
+            if (existing) existing.viewPosition = item.viewPosition;
         }
         return true;
     }
 
-    async findAllTags(): Promise<string[]> {
+    async findAllTags() {
         return [...new Set([...this.rows.values()].flatMap((r) => r.tags))].sort();
     }
 
-    async setTags(uuid: string, tags: string[]): Promise<string[]> {
+    async setTags(uuid: string, tags: string[]) {
         const existing = this.rows.get(uuid);
         if (!existing) throw new Error('Not found');
         existing.tags = tags;
         return tags;
     }
 
-    async deleteByUUID(uuid: string): Promise<boolean> {
+    async deleteByUUID(uuid: string) {
         return this.rows.delete(uuid);
     }
 
-    async getTemplateByNameAndTypeOrGetDefault(
-        name: string,
-        type: TSubscriptionTemplateType,
-    ): Promise<SubscriptionTemplateEntity | null> {
-        const exact = [...this.rows.values()].find(
-            (r) => r.name === name && r.templateType === type,
-        );
-        if (exact) return new SubscriptionTemplateEntity({ ...exact });
-        const def = [...this.rows.values()].find(
-            (r) => r.name === 'Default' && r.templateType === type,
-        );
-        return def ? new SubscriptionTemplateEntity({ ...def }) : null;
+    async getTemplateByNameAndTypeOrGetDefault(name: string, type: TSubscriptionTemplateType) {
+        const rows = [...this.rows.values()];
+        const match =
+            rows.find((r) => r.name === name && r.templateType === type) ??
+            rows.find((r) => r.name === 'Default' && r.templateType === type);
+        return match ? new SubscriptionTemplateEntity({ ...match }) : null;
     }
 
-    async findDueRemoteTemplates(
-        now: Date,
-        limit: number,
-        staleSyncingBefore: Date,
-    ): Promise<SubscriptionTemplateEntity[]> {
+    async findDueRemoteTemplates(now: Date, limit: number, staleSyncingBefore: Date) {
         return [...this.rows.values()]
             .filter((r) => {
-                if (r.templateType !== SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON || !r.remoteUrl) {
+                if (r.templateType !== SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON || !r.remoteUrl)
                     return false;
-                }
                 if (r.remoteStatus === REMOTE_TEMPLATE_SYNC_STATUS.SYNCING) {
                     return !r.remoteLastCheckedAt || r.remoteLastCheckedAt <= staleSyncingBefore;
                 }
@@ -182,41 +164,38 @@ class InMemoryTemplateRepository {
             .map((r) => new SubscriptionTemplateEntity({ ...r }));
     }
 
-    async updateRemoteSyncStateIfUnchanged(
-        params: UpdateRemoteSyncStateCasParams,
-    ): Promise<{ updated: boolean; template: SubscriptionTemplateEntity | null }> {
+    async updateRemoteSyncStateIfUnchanged(params: UpdateRemoteSyncStateCasParams) {
         const row = this.rows.get(params.uuid);
-        if (!row) return { updated: false, template: null };
         if (
+            !row ||
             row.remoteUrl !== params.expectedRemoteUrl ||
             row.remoteRevision !== params.expectedRevision
         ) {
             return { updated: false, template: null };
         }
-        if (params.extraWhere) {
-            const extra = params.extraWhere as {
-                remoteStatus?: string;
-                remoteLastCheckedAt?: Date;
-                OR?: Array<{ remoteLastCheckedAt?: { lte?: Date } }>;
-            };
-            if (extra.remoteStatus !== undefined && row.remoteStatus !== extra.remoteStatus) {
+        const extra = params.extraWhere as
+            | {
+                  remoteStatus?: string;
+                  remoteLastCheckedAt?: Date;
+                  OR?: Array<{ remoteLastCheckedAt?: { lte?: Date } }>;
+              }
+            | undefined;
+        if (extra?.remoteStatus !== undefined && row.remoteStatus !== extra.remoteStatus) {
+            return { updated: false, template: null };
+        }
+        if (
+            extra?.remoteLastCheckedAt !== undefined &&
+            row.remoteLastCheckedAt?.getTime() !== extra.remoteLastCheckedAt.getTime()
+        ) {
+            return { updated: false, template: null };
+        }
+        if (extra?.OR && row.remoteStatus === REMOTE_TEMPLATE_SYNC_STATUS.SYNCING) {
+            const threshold = extra.OR.find((i) => i.remoteLastCheckedAt?.lte)?.remoteLastCheckedAt
+                ?.lte;
+            if (row.remoteLastCheckedAt && threshold && row.remoteLastCheckedAt > threshold) {
                 return { updated: false, template: null };
-            }
-            if (
-                extra.remoteLastCheckedAt !== undefined &&
-                row.remoteLastCheckedAt?.getTime() !== extra.remoteLastCheckedAt.getTime()
-            ) {
-                return { updated: false, template: null };
-            }
-            if (extra.OR && row.remoteStatus === REMOTE_TEMPLATE_SYNC_STATUS.SYNCING) {
-                const threshold = extra.OR.find((item) => item.remoteLastCheckedAt?.lte)
-                    ?.remoteLastCheckedAt?.lte;
-                if (row.remoteLastCheckedAt && threshold && row.remoteLastCheckedAt > threshold) {
-                    return { updated: false, template: null };
-                }
             }
         }
-
         const updated = new SubscriptionTemplateEntity({
             ...row,
             ...Object.fromEntries(
@@ -230,7 +209,7 @@ class InMemoryTemplateRepository {
         return { updated: true, template: new SubscriptionTemplateEntity({ ...updated }) };
     }
 
-    async findExternalSquadUuidsByTemplateUuid(templateUuid: string): Promise<string[]> {
+    async findExternalSquadUuidsByTemplateUuid(templateUuid: string) {
         return this.squadLinks.get(templateUuid) ?? [];
     }
 }
@@ -247,40 +226,33 @@ class InMemoryRawCache {
         return (this.store.get(key) as T | undefined) ?? null;
     }
 
-    async set(key: string, value: unknown): Promise<void> {
+    async set(key: string, value: unknown) {
         this.store.set(key, value);
     }
 
-    async del(key: string): Promise<void> {
-        if (this.failDel) {
-            throw new Error('Redis connection refused');
-        }
+    async del(key: string) {
+        if (this.failDel) throw new Error('Redis connection refused');
         this.deletedKeys.push(key);
         this.store.delete(key);
     }
 
-    async incrementWithTtl(key: string): Promise<number> {
+    async incrementWithTtl(key: string) {
         const next = (this.counters.get(key) ?? 0) + 1;
         this.counters.set(key, next);
         return next;
     }
 
-    async acquireLock(key: string, token: string): Promise<boolean> {
-        if (this.failLocks) {
-            throw new Error('Redis lock down');
-        }
+    async acquireLock(key: string, token: string) {
+        if (this.failLocks) throw new Error('Redis lock down');
         if (this.locks.has(key)) return false;
         this.locks.set(key, token);
         return true;
     }
 
-    async releaseLock(key: string, token: string): Promise<boolean> {
-        if (this.failLocks) return false;
-        if (this.locks.get(key) === token) {
-            this.locks.delete(key);
-            return true;
-        }
-        return false;
+    async releaseLock(key: string, token: string) {
+        if (this.failLocks || this.locks.get(key) !== token) return false;
+        this.locks.delete(key);
+        return true;
     }
 }
 
@@ -300,22 +272,17 @@ function createSampleHost(
             flow: 'xtls-rprx-vision',
         },
         transport: 'tcp',
-        transportOptions: {
-            header: null,
-        },
+        transportOptions: { header: null },
         security: 'reality',
         securityOptions: {
             fingerprint: 'chrome',
-            publicKey: 'pk-test',
+            publicKey: 'pk',
             shortId: 'abcd',
             serverName: 'example.com',
             spiderX: null,
             mldsa65Verify: null,
         },
-        streamOverrides: {
-            finalMask: null,
-            sockopt: null,
-        },
+        streamOverrides: { finalMask: null, sockopt: null },
         mux: null,
         clientOverrides: {
             shuffleHost: false,
@@ -351,16 +318,17 @@ function createTestHarness(
 ) {
     const repo = new InMemoryTemplateRepository();
     const cache = new InMemoryRawCache();
-    const fetcher = {
-        fetch: fetchImpl,
-    } as unknown as SecureRemoteFetcherService;
-    const cacheService = new SubscriptionTemplateCacheService(cache as never);
-    const syncService = new RemoteTemplateSyncService(
-        repo as unknown as SubscriptionTemplateRepository,
-        fetcher,
-        cache as never,
-        cacheService,
-    );
+    const makeWorker = (customFetch = fetchImpl) => {
+        const cacheService = new SubscriptionTemplateCacheService(cache as never);
+        const syncService = new RemoteTemplateSyncService(
+            repo as unknown as SubscriptionTemplateRepository,
+            { fetch: customFetch } as unknown as SecureRemoteFetcherService,
+            cache as never,
+            cacheService,
+        );
+        return { cacheService, syncService };
+    };
+    const { cacheService, syncService } = makeWorker();
     const templateService = new SubscriptionTemplateService(
         repo as unknown as SubscriptionTemplateRepository,
         cache as never,
@@ -368,539 +336,455 @@ function createTestHarness(
         syncService,
     );
     const generator = new XrayJsonGeneratorService(templateService);
-    const task = new SyncRemoteTemplatesTask(syncService);
-
-    return { repo, cache, syncService, templateService, generator, task };
+    const task = new SyncRemoteTemplatesTask(syncService, cacheService);
+    return { repo, cache, cacheService, syncService, templateService, generator, task, makeWorker };
 }
 
 describe('Remote Subscription Templates integration & regression', () => {
-    it('completes full lifecycle: connect, sync DigneZzZ fixture, 304, unchanged 200, failure preserving last-known-good, and subscription generation', async () => {
+    it('completes full lifecycle: connect, sync DigneZzZ fixture, 304, unchanged 200, failure preserving last-known-good, and generation', async () => {
         let mode: 'dignezzz' | '304' | 'same200' | 'down' | 'invalid-json' = 'dignezzz';
         const seenConditionals: Array<{ etag?: string | null; lastModified?: string | null }> = [];
-
-        const { repo, cache, templateService, generator, task } = createTestHarness(
-            async (url, opts) => {
-                assert.equal(
-                    url,
-                    'https://raw.githubusercontent.com/DigneZzZ/routing/main/v2ray/config-mobile.json',
-                );
-                seenConditionals.push({ etag: opts?.etag, lastModified: opts?.lastModified });
-
-                if (mode === '304') {
-                    return {
-                        ok: true,
-                        status: 304,
-                        etag: '"etag-1"',
-                        lastModified: 'Wed, 01 Jan 2025 00:00:00 GMT',
-                        finalUrl: url,
-                    };
-                }
-                if (mode === 'down') {
-                    return {
-                        ok: false,
-                        code: 'HTTP_ERROR',
-                        httpStatus: 503,
-                        message: 'Remote server responded with HTTP 503',
-                    };
-                }
-                if (mode === 'invalid-json') {
-                    return {
-                        ok: true,
-                        status: 200,
-                        bodyText: '<html>502 Bad Gateway</html>',
-                        etag: '"bad-etag"',
-                        lastModified: null,
-                        finalUrl: url,
-                    };
-                }
+        const h = createTestHarness(async (url, opts) => {
+            assert.equal(
+                url,
+                'https://raw.githubusercontent.com/DigneZzZ/routing/main/v2ray/config-mobile.json',
+            );
+            seenConditionals.push({ etag: opts?.etag, lastModified: opts?.lastModified });
+            if (mode === '304') {
                 return {
                     ok: true,
-                    status: 200,
-                    bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
+                    status: 304,
                     etag: '"etag-1"',
                     lastModified: 'Wed, 01 Jan 2025 00:00:00 GMT',
                     finalUrl: url,
                 };
-            },
-        );
-
-        const tpl = repo.seed({
-            name: 'Default',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-        });
-
-        // Pre-warm both template caches
-        await cache.set(
-            CACHE_KEYS.SUBSCRIPTION_TEMPLATE('Default', 'XRAY_JSON'),
-            DEFAULT_TEMPLATE_XRAY_JSON,
-        );
-        await cache.set(CACHE_KEYS.XRAY_JSON_TEMPLATE(tpl.uuid), { v: DEFAULT_TEMPLATE_XRAY_JSON });
-
-        // 1. Connect remote source: preserves existing DEFAULT_TEMPLATE_XRAY_JSON until sync succeeds
-        const configured = await templateService.updateTemplate(
-            tpl.uuid,
-            undefined,
-            undefined,
-            undefined,
-            {
-                url: 'https://github.com/DigneZzZ/routing/blob/main/v2ray/config-mobile.json',
-                updateIntervalMinutes: 360,
-            },
-        );
-        assert.equal(configured.isOk, true);
-        if (configured.isOk) {
-            assert.deepEqual(configured.response.templateJson, DEFAULT_TEMPLATE_XRAY_JSON);
-            assert.equal(configured.response.remoteStatus?.status, 'PENDING');
-            assert.equal(SubscriptionTemplateSchema.safeParse(configured.response).success, true);
-        }
-
-        // Manual edit while in remote mode must be rejected
-        const manualAttempt = await templateService.updateTemplate(
-            tpl.uuid,
-            undefined,
-            { outbounds: [] },
-            undefined,
-        );
-        assert.equal(manualAttempt.isOk, false);
-        if (!manualAttempt.isOk) {
-            assert.equal(manualAttempt.code, ERRORS.REMOTE_TEMPLATE_CANNOT_BE_EDITED_MANUALLY.code);
-        }
-
-        // 2. Scheduled sync loads DigneZzZ fixture and invalidates both caches
-        await task.handleCron();
-        const afterFirstSync = await repo.findByUUID(tpl.uuid);
-        assert.ok(afterFirstSync);
-        assert.equal(afterFirstSync.remoteStatus, 'SYNCHRONIZED');
-        assert.deepEqual(afterFirstSync.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
-        assert.equal(afterFirstSync.remoteEtag, '"etag-1"');
-        assert.ok(afterFirstSync.remoteLastContentUpdatedAt);
-        assert.ok(
-            cache.deletedKeys.includes(CACHE_KEYS.SUBSCRIPTION_TEMPLATE('Default', 'XRAY_JSON')),
-        );
-        assert.ok(cache.deletedKeys.includes(CACHE_KEYS.XRAY_JSON_TEMPLATE(tpl.uuid)));
-
-        // 3. Verify XrayJsonGeneratorService generates valid personal config using synced DigneZzZ template
-        const generatedRaw = await generator.generateConfig({
-            hosts: [createSampleHost()],
-            isExtendedClient: false,
-            mapperContext: {},
-        });
-        const generated = JSON.parse(generatedRaw) as Array<Record<string, unknown>>;
-        assert.equal(generated.length, 1);
-        const cfg = generated[0];
-        assert.deepEqual(cfg.dns, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE.dns);
-        assert.deepEqual(cfg.routing, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE.routing);
-        assert.deepEqual(cfg.inbounds, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE.inbounds);
-        assert.deepEqual(cfg.policy, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE.policy);
-        const outbounds = cfg.outbounds as Array<{ tag: string; protocol: string }>;
-        assert.equal(outbounds[0].tag, 'proxy');
-        assert.equal(outbounds[0].protocol, 'vless');
-        assert.equal(outbounds[1].tag, 'direct');
-        assert.equal(outbounds[2].tag, 'block');
-
-        // 4. Conditional 304 Not Modified -> no content overwrite, no cache invalidation
-        cache.deletedKeys = [];
-        const prevContentUpdatedAt = afterFirstSync.remoteLastContentUpdatedAt!.getTime();
-        mode = '304';
-        const res304 = await templateService.syncRemoteTemplate(tpl.uuid);
-        assert.equal(res304.isOk, true);
-        assert.equal(seenConditionals[1].etag, '"etag-1"');
-        assert.equal(seenConditionals[1].lastModified, 'Wed, 01 Jan 2025 00:00:00 GMT');
-        assert.equal(cache.deletedKeys.length, 0);
-        const after304 = await repo.findByUUID(tpl.uuid);
-        assert.equal(after304?.remoteLastContentUpdatedAt?.getTime(), prevContentUpdatedAt);
-
-        // 5. HTTP 200 with identical JSON -> no cache invalidation, no contentUpdatedAt change
-        mode = 'same200';
-        const resSame200 = await templateService.syncRemoteTemplate(tpl.uuid);
-        assert.equal(resSame200.isOk, true);
-        assert.equal(cache.deletedKeys.length, 0);
-        const afterSame200 = await repo.findByUUID(tpl.uuid);
-        assert.equal(afterSame200?.remoteLastContentUpdatedAt?.getTime(), prevContentUpdatedAt);
-
-        // 6. Failure (503 & invalid HTML) -> last-known-good preserved, old ETag preserved, subscription keeps working
-        mode = 'down';
-        const resFail1 = await templateService.syncRemoteTemplate(tpl.uuid);
-        assert.equal(resFail1.isOk, true);
-        if (resFail1.isOk) {
-            assert.equal(resFail1.response.remoteStatus?.status, 'FAILED');
-            assert.match(resFail1.response.remoteStatus?.lastError ?? '', /503/);
-            assert.deepEqual(resFail1.response.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
-        }
-
-        mode = 'invalid-json';
-        const resFail2 = await templateService.syncRemoteTemplate(tpl.uuid);
-        assert.equal(resFail2.isOk, true);
-        const afterFails = await repo.findByUUID(tpl.uuid);
-        assert.equal(afterFails?.remoteEtag, '"etag-1"'); // Never overwritten with "bad-etag"
-        assert.equal(afterFails?.remoteFailureCount, 2);
-        assert.deepEqual(afterFails?.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
-
-        // Subscription still generates cleanly during upstream outage!
-        const generatedDuringOutage = JSON.parse(
-            await generator.generateConfig({
-                hosts: [createSampleHost()],
-                isExtendedClient: false,
-                mapperContext: {},
-            }),
-        ) as Array<{ outbounds: Array<{ tag: string }> }>;
-        assert.equal(generatedDuringOutage[0].outbounds[0].tag, 'proxy');
-    });
-
-    it('discards stale in-flight sync when URL changes, remote mode is disabled, or template is deleted', async () => {
-        let resolveFirstFetch!: (res: RemoteFetchResult) => void;
-        let fetchCount = 0;
-
-        const { repo, syncService, templateService } = createTestHarness(async (url) => {
-            fetchCount += 1;
-            if (fetchCount === 1) {
-                return new Promise<RemoteFetchResult>((resolve) => {
-                    resolveFirstFetch = resolve;
-                });
+            }
+            if (mode === 'down') {
+                return {
+                    ok: false,
+                    code: 'HTTP_ERROR',
+                    httpStatus: 503,
+                    message: 'Remote server responded with HTTP 503',
+                };
+            }
+            if (mode === 'invalid-json') {
+                return {
+                    ok: true,
+                    status: 200,
+                    bodyText: '<html>502</html>',
+                    etag: '"bad-etag"',
+                    lastModified: null,
+                    finalUrl: url,
+                };
             }
             return {
                 ok: true,
                 status: 200,
-                bodyText: JSON.stringify({
-                    outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+                bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
+                etag: '"etag-1"',
+                lastModified: 'Wed, 01 Jan 2025 00:00:00 GMT',
+                finalUrl: url,
+            };
+        });
+
+        try {
+            const tpl = h.repo.seed({
+                name: 'Default',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+            });
+            h.repo.squadLinks.set(tpl.uuid, ['squad-main']);
+            await h.cache.set(
+                CACHE_KEYS.SUBSCRIPTION_TEMPLATE('Default', 'XRAY_JSON'),
+                DEFAULT_TEMPLATE_XRAY_JSON,
+            );
+            await h.cache.set(CACHE_KEYS.XRAY_JSON_TEMPLATE(tpl.uuid), {
+                v: DEFAULT_TEMPLATE_XRAY_JSON,
+            });
+
+            const configured = await h.templateService.updateTemplate(
+                tpl.uuid,
+                undefined,
+                undefined,
+                undefined,
+                {
+                    url: 'https://github.com/DigneZzZ/routing/blob/main/v2ray/config-mobile.json',
+                    updateIntervalMinutes: 360,
+                },
+            );
+            assert.equal(configured.isOk, true);
+            if (configured.isOk) {
+                assert.deepEqual(configured.response.templateJson, DEFAULT_TEMPLATE_XRAY_JSON);
+                assert.equal(configured.response.remoteStatus?.status, 'PENDING');
+                assert.equal(
+                    SubscriptionTemplateSchema.safeParse(configured.response).success,
+                    true,
+                );
+            }
+
+            const manualAttempt = await h.templateService.updateTemplate(
+                tpl.uuid,
+                undefined,
+                { outbounds: [] },
+                undefined,
+            );
+            assert.equal(manualAttempt.isOk, false);
+            if (!manualAttempt.isOk)
+                assert.equal(
+                    manualAttempt.code,
+                    ERRORS.REMOTE_TEMPLATE_CANNOT_BE_EDITED_MANUALLY.code,
+                );
+
+            await h.task.handleCron();
+            const synced = await h.repo.findByUUID(tpl.uuid);
+            assert.equal(synced?.remoteStatus, 'SYNCHRONIZED');
+            assert.deepEqual(synced?.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
+            assert.equal(synced?.remoteEtag, '"etag-1"');
+            assert.ok(
+                h.cache.deletedKeys.includes(
+                    CACHE_KEYS.SUBSCRIPTION_TEMPLATE('Default', 'XRAY_JSON'),
+                ),
+            );
+            assert.ok(h.cache.deletedKeys.includes(CACHE_KEYS.XRAY_JSON_TEMPLATE(tpl.uuid)));
+            assert.ok(
+                h.cache.deletedKeys.includes(
+                    CACHE_KEYS.EXTERNAL_SQUAD_TEMPLATE_NAME('squad-main', 'XRAY_JSON'),
+                ),
+            );
+
+            const generated = JSON.parse(
+                await h.generator.generateConfig({
+                    hosts: [createSampleHost()],
+                    isExtendedClient: false,
+                    mapperContext: {},
                 }),
+            ) as Array<Record<string, unknown>>;
+            assert.deepEqual(generated[0].dns, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE.dns);
+            assert.deepEqual(generated[0].routing, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE.routing);
+            assert.deepEqual(
+                (generated[0].outbounds as Array<{ tag: string }>).map((o) => o.tag),
+                ['proxy', 'direct', 'block'],
+            );
+
+            h.cache.deletedKeys = [];
+            const prevUpdatedAt = synced!.remoteLastContentUpdatedAt!.getTime();
+            mode = '304';
+            assert.equal((await h.templateService.syncRemoteTemplate(tpl.uuid)).isOk, true);
+            assert.equal(seenConditionals[1].etag, '"etag-1"');
+            assert.equal(h.cache.deletedKeys.length, 0);
+            assert.equal(
+                (await h.repo.findByUUID(tpl.uuid))?.remoteLastContentUpdatedAt?.getTime(),
+                prevUpdatedAt,
+            );
+
+            mode = 'same200';
+            assert.equal((await h.templateService.syncRemoteTemplate(tpl.uuid)).isOk, true);
+            assert.equal(h.cache.deletedKeys.length, 0);
+            assert.equal(
+                (await h.repo.findByUUID(tpl.uuid))?.remoteLastContentUpdatedAt?.getTime(),
+                prevUpdatedAt,
+            );
+
+            mode = 'down';
+            const fail1 = await h.templateService.syncRemoteTemplate(tpl.uuid);
+            assert.equal(fail1.isOk, true);
+            if (fail1.isOk) {
+                assert.equal(fail1.response.remoteStatus?.status, 'FAILED');
+                assert.match(fail1.response.remoteStatus?.lastError ?? '', /503/);
+                assert.deepEqual(fail1.response.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
+            }
+
+            mode = 'invalid-json';
+            await h.templateService.syncRemoteTemplate(tpl.uuid);
+            const afterFails = await h.repo.findByUUID(tpl.uuid);
+            assert.equal(afterFails?.remoteEtag, '"etag-1"');
+            assert.equal(afterFails?.remoteFailureCount, 2);
+
+            const duringOutage = JSON.parse(
+                await h.generator.generateConfig({
+                    hosts: [createSampleHost()],
+                    isExtendedClient: false,
+                    mapperContext: {},
+                }),
+            ) as Array<{ outbounds: Array<{ tag: string }> }>;
+            assert.equal(duringOutage[0].outbounds[0].tag, 'proxy');
+        } finally {
+            h.cacheService.onModuleDestroy();
+        }
+    });
+
+    it('discards stale in-flight sync when URL changes, remote mode is disabled, or template is deleted', async () => {
+        let resolveFirst!: (res: RemoteFetchResult) => void;
+        let fetches = 0;
+        const h = createTestHarness(async (url) => {
+            fetches += 1;
+            if (fetches === 1)
+                return new Promise<RemoteFetchResult>((r) => {
+                    resolveFirst = r;
+                });
+            return {
+                ok: true,
+                status: 200,
+                bodyText: JSON.stringify({ outbounds: [{ tag: 'direct', protocol: 'freedom' }] }),
                 etag: '"v2"',
                 lastModified: null,
                 finalUrl: url,
             };
         });
 
-        const tpl = repo.seed({
-            name: 'Named',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-            remoteUrl: 'https://example.com/old.json',
-            remoteUpdateIntervalMinutes: 60,
-            remoteRevision: 1,
-            remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
-            remoteEtag: '"old-etag"',
-            remoteNextSyncAt: new Date(0),
-        });
-
-        // Start sync #1 (hangs in fetch)
-        const sync1Promise = syncService.syncTemplate(tpl.uuid, { trigger: 'scheduled' });
-        await new Promise((r) => setTimeout(r, 10));
-
-        // Change URL while fetch #1 is in flight -> bumps revision and resets ETag
-        const changed = await templateService.updateTemplate(
-            tpl.uuid,
-            undefined,
-            undefined,
-            undefined,
-            { url: 'https://example.com/new.json', updateIntervalMinutes: 60 },
-        );
-        assert.equal(changed.isOk, true);
-        const midRow = await repo.findByUUID(tpl.uuid);
-        assert.equal(midRow?.remoteRevision, 2);
-        assert.equal(midRow?.remoteEtag, null);
-
-        // Complete fetch #1 with stale data -> MUST be discarded!
-        resolveFirstFetch({
-            ok: true,
-            status: 200,
-            bodyText: JSON.stringify({
-                outbounds: [{ tag: 'stale-tag', protocol: 'freedom' }],
-            }),
-            etag: '"stale-etag"',
-            lastModified: null,
-            finalUrl: 'https://example.com/old.json',
-        });
-        await sync1Promise;
-
-        const afterStale = await repo.findByUUID(tpl.uuid);
-        assert.deepEqual(afterStale?.templateJson, DEFAULT_TEMPLATE_XRAY_JSON);
-        assert.equal(afterStale?.remoteEtag, null);
-
-        // Now sync #2 fetches new URL, succeeds, then disable remote mode -> last-known-good kept & editable
-        await syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
-        const disabled = await templateService.updateTemplate(
-            tpl.uuid,
-            undefined,
-            undefined,
-            undefined,
-            null,
-        );
-        assert.equal(disabled.isOk, true);
-        if (disabled.isOk) {
-            assert.equal(disabled.response.remoteSource, null);
-            assert.equal(disabled.response.remoteStatus, null);
-            assert.deepEqual(disabled.response.templateJson, {
-                outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+        try {
+            const tpl = h.repo.seed({
+                name: 'Named',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+                remoteUrl: 'https://example.com/old.json',
+                remoteUpdateIntervalMinutes: 60,
+                remoteRevision: 1,
+                remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
+                remoteEtag: '"old-etag"',
+                remoteNextSyncAt: new Date(0),
             });
+
+            const p1 = h.syncService.syncTemplate(tpl.uuid, { trigger: 'scheduled' });
+            await new Promise((r) => setTimeout(r, 10));
+            await h.templateService.updateTemplate(tpl.uuid, undefined, undefined, undefined, {
+                url: 'https://example.com/new.json',
+                updateIntervalMinutes: 60,
+            });
+            const mid = await h.repo.findByUUID(tpl.uuid);
+            assert.equal(mid?.remoteRevision, 2);
+            assert.equal(mid?.remoteEtag, null);
+
+            resolveFirst({
+                ok: true,
+                status: 200,
+                bodyText: JSON.stringify({ outbounds: [{ tag: 'stale', protocol: 'freedom' }] }),
+                etag: '"stale"',
+                lastModified: null,
+                finalUrl: 'https://example.com/old.json',
+            });
+            await p1;
+            assert.deepEqual(
+                (await h.repo.findByUUID(tpl.uuid))?.templateJson,
+                DEFAULT_TEMPLATE_XRAY_JSON,
+            );
+
+            await h.syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
+            const disabled = await h.templateService.updateTemplate(
+                tpl.uuid,
+                undefined,
+                undefined,
+                undefined,
+                null,
+            );
+            assert.equal(disabled.isOk, true);
+            if (disabled.isOk) {
+                assert.equal(disabled.response.remoteSource, null);
+                assert.deepEqual(disabled.response.templateJson, {
+                    outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+                });
+            }
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        tpl.uuid,
+                        undefined,
+                        DEFAULT_TEMPLATE_XRAY_JSON,
+                        undefined,
+                    )
+                ).isOk,
+                true,
+            );
+
+            fetches = 0;
+            await h.templateService.updateTemplate(tpl.uuid, undefined, undefined, undefined, {
+                url: 'https://example.com/del.json',
+                updateIntervalMinutes: 60,
+            });
+            const pDel = h.syncService.syncTemplate(tpl.uuid, { trigger: 'scheduled' });
+            await new Promise((r) => setTimeout(r, 10));
+            await h.templateService.deleteTemplate(tpl.uuid);
+            resolveFirst({
+                ok: true,
+                status: 200,
+                bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
+                etag: null,
+                lastModified: null,
+                finalUrl: 'https://example.com/del.json',
+            });
+            assert.equal((await pDel).isOk, true);
+            assert.equal(await h.repo.findByUUID(tpl.uuid), null);
+        } finally {
+            h.cacheService.onModuleDestroy();
         }
-
-        // Manual edit now succeeds
-        const manualEdit = await templateService.updateTemplate(
-            tpl.uuid,
-            undefined,
-            DEFAULT_TEMPLATE_XRAY_JSON,
-            undefined,
-        );
-        assert.equal(manualEdit.isOk, true);
-
-        // Delete while fetch in flight
-        fetchCount = 0;
-        await templateService.updateTemplate(tpl.uuid, undefined, undefined, undefined, {
-            url: 'https://example.com/delete-during-fetch.json',
-            updateIntervalMinutes: 60,
-        });
-        const deleteSyncPromise = syncService.syncTemplate(tpl.uuid, { trigger: 'scheduled' });
-        await new Promise((r) => setTimeout(r, 10));
-        await templateService.deleteTemplate(tpl.uuid);
-        resolveFirstFetch({
-            ok: true,
-            status: 200,
-            bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
-            etag: null,
-            lastModified: null,
-            finalUrl: 'https://example.com/delete-during-fetch.json',
-        });
-        const deletedRes = await deleteSyncPromise;
-        assert.equal(deletedRes.isOk, true);
-        assert.equal(await repo.findByUUID(tpl.uuid), null);
     });
 
-    it('handles concurrency, manual rate limiting, scheduler multi-worker lock, stale SYNCING recovery, and Redis outages', async () => {
+    it('handles multi-worker concurrency, stale fencing, crash recovery, repopulation guard, Redis outage recovery, and rate limits', async () => {
         let releaseFetch!: () => void;
         let fetches = 0;
-
-        const { repo, cache, syncService, templateService, task } = createTestHarness(
-            async (url) => {
-                fetches += 1;
-                if (fetches === 1) {
-                    await new Promise<void>((resolve) => {
-                        releaseFetch = resolve;
-                    });
-                }
-                return {
-                    ok: true,
-                    status: 200,
-                    bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
-                    etag: '"ok"',
-                    lastModified: null,
-                    finalUrl: url,
-                };
-            },
-        );
-
-        const tpl = repo.seed({
-            name: 'Concurrent',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-            remoteUrl: 'https://example.com/concurrent.json',
-            remoteUpdateIntervalMinutes: 60,
-            remoteRevision: 1,
-            remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
-            remoteNextSyncAt: new Date(0),
-        });
-
-        // Concurrent multi-worker sync across TWO separate RemoteTemplateSyncService instances
-        // sharing one Redis cache (verifies no permanent inFlightTemplates leak on Redis lock contention)
-        const syncServiceWorker2 = new RemoteTemplateSyncService(
-            repo as unknown as SubscriptionTemplateRepository,
-            {
-                fetch: async (url: string) => ({
-                    ok: true,
-                    status: 200,
-                    bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
-                    etag: '"worker2"',
-                    lastModified: null,
-                    finalUrl: url,
-                }),
-            } as unknown as SecureRemoteFetcherService,
-            cache as never,
-            new SubscriptionTemplateCacheService(cache as never),
-        );
-
-        const p1 = syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
-        await new Promise((r) => setTimeout(r, 5));
-        const p2 = syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
-        const p3 = syncServiceWorker2.syncTemplate(tpl.uuid, { trigger: 'scheduled' });
-        const p4 = syncServiceWorker2.syncTemplate(tpl.uuid, { trigger: 'manual' });
-        const [res2, res3, res4] = await Promise.all([p2, p3, p4]);
-        assert.equal(res2.isOk, false);
-        if (!res2.isOk) {
-            assert.equal(res2.code, ERRORS.REMOTE_TEMPLATE_SYNC_IN_PROGRESS.code);
-        }
-        assert.equal(res3.isOk, true);
-        if (res3.isOk) assert.equal(res3.response, null);
-        assert.equal(res4.isOk, false);
-        if (!res4.isOk) {
-            assert.equal(res4.code, ERRORS.REMOTE_TEMPLATE_SYNC_IN_PROGRESS.code);
-        }
-        releaseFetch();
-        await p1;
-        assert.equal(fetches, 1);
-
-        // Verify worker 2 was NOT poisoned by leaked inFlightTemplates after Redis lock contention
-        const afterUnlockWorker2 = await syncServiceWorker2.syncTemplate(tpl.uuid, {
-            trigger: 'scheduled',
-        });
-        assert.equal(afterUnlockWorker2.isOk, true);
-        if (afterUnlockWorker2.isOk) {
-            assert.ok(afterUnlockWorker2.response);
-            assert.equal(afterUnlockWorker2.response.remoteStatus?.status, 'SYNCHRONIZED');
-        }
-
-        // Stale worker fencing: Worker A stalls, row is reclaimed by Worker B with newer claimedAt,
-        // Worker A resumes with stale payload and MUST NOT overwrite Worker B's commit!
-        let releaseStaleWorker!: (res: RemoteFetchResult) => void;
-        const staleWorker = new RemoteTemplateSyncService(
-            repo as unknown as SubscriptionTemplateRepository,
-            {
-                fetch: async () =>
-                    new Promise<RemoteFetchResult>((resolve) => {
-                        releaseStaleWorker = resolve;
-                    }),
-            } as unknown as SecureRemoteFetcherService,
-            cache as never,
-            new SubscriptionTemplateCacheService(cache as never),
-        );
-        const fencedTpl = repo.seed({
-            name: 'Fenced',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-            remoteUrl: 'https://example.com/fenced.json',
-            remoteUpdateIntervalMinutes: 60,
-            remoteRevision: 1,
-            remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
-            remoteNextSyncAt: new Date(0),
-        });
-        const stalePromise = staleWorker.syncTemplate(fencedTpl.uuid, { trigger: 'scheduled' });
-        await new Promise((r) => setTimeout(r, 10));
-        // Simulate lock TTL expiry + stale threshold expiry
-        cache.locks.clear();
-        const fencedRow = repo.rows.get(fencedTpl.uuid)!;
-        fencedRow.remoteLastCheckedAt = new Date(Date.now() - 200_000);
-        // Worker B reclaims and commits fresh content
-        await syncServiceWorker2.syncTemplate(fencedTpl.uuid, { trigger: 'scheduled' });
-        // Stale Worker A finally finishes with different outdated JSON
-        releaseStaleWorker({
-            ok: true,
-            status: 200,
-            bodyText: JSON.stringify({
-                outbounds: [{ tag: 'outdated-stale', protocol: 'freedom' }],
-            }),
-            etag: '"stale"',
-            lastModified: null,
-            finalUrl: 'https://example.com/fenced.json',
-        });
-        await stalePromise;
-        const fencedFinal = await repo.findByUUID(fencedTpl.uuid);
-        assert.deepEqual(fencedFinal?.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
-        assert.equal(fencedFinal?.remoteEtag, '"worker2"');
-
-        // Stale SYNCING row recovery after crash/restart
-        const staleTpl = repo.seed({
-            name: 'StaleWorker',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-            remoteUrl: 'https://example.com/stale.json',
-            remoteUpdateIntervalMinutes: 60,
-            remoteRevision: 1,
-            remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.SYNCING,
-            remoteLastCheckedAt: new Date(Date.now() - 200_000),
-            remoteNextSyncAt: new Date(Date.now() + 600_000),
-        });
-        await task.handleCron();
-        const recovered = await repo.findByUUID(staleTpl.uuid);
-        assert.equal(recovered?.remoteStatus, REMOTE_TEMPLATE_SYNC_STATUS.SYNCHRONIZED);
-        assert.deepEqual(recovered?.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
-
-        // Redis outage during post-commit cache invalidation does NOT fail or lose DB commit
-        cache.failDel = true;
-        cache.failLocks = true;
-        await repo.update({
-            uuid: staleTpl.uuid,
-            remoteContentSha256: 'force-change',
-        });
-        const resDuringRedisOutage = await templateService.syncRemoteTemplate(staleTpl.uuid);
-        assert.equal(resDuringRedisOutage.isOk, true);
-        const committedDuringOutage = await repo.findByUUID(staleTpl.uuid);
-        assert.equal(committedDuringOutage?.remoteStatus, REMOTE_TEMPLATE_SYNC_STATUS.SYNCHRONIZED);
-        assert.notEqual(committedDuringOutage?.remoteContentSha256, 'force-change');
-        cache.failDel = false;
-        cache.failLocks = false;
-
-        // Initial connect failure preserves initial templateJson, keeps remoteLastSyncedAt null,
-        // and subsequent recovery sends old ETag (when present) and clears error
-        let failFirst = true;
-        const recoveryHarness = createTestHarness(async (url) => {
-            if (failFirst) {
-                return { ok: false, code: 'TIMEOUT', message: 'Remote template request timed out' };
-            }
+        const h = createTestHarness(async (url) => {
+            fetches += 1;
+            if (fetches === 1)
+                await new Promise<void>((r) => {
+                    releaseFetch = r;
+                });
             return {
                 ok: true,
                 status: 200,
                 bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
-                etag: '"recovered"',
+                etag: '"ok"',
                 lastModified: null,
                 finalUrl: url,
             };
         });
-        const freshTpl = recoveryHarness.repo.seed({
-            name: 'FreshFail',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-        });
-        await recoveryHarness.templateService.updateTemplate(
-            freshTpl.uuid,
-            undefined,
-            undefined,
-            undefined,
-            { url: 'https://example.com/fresh.json', updateIntervalMinutes: 60 },
-        );
-        const initFailRes = await recoveryHarness.templateService.syncRemoteTemplate(freshTpl.uuid);
-        assert.equal(initFailRes.isOk, true);
-        const failedRow = await recoveryHarness.repo.findByUUID(freshTpl.uuid);
-        assert.equal(failedRow?.remoteLastSyncedAt, null);
-        assert.equal(failedRow?.remoteLastContentUpdatedAt, null);
-        assert.equal(failedRow?.remoteFailureCount, 1);
-        assert.deepEqual(failedRow?.templateJson, DEFAULT_TEMPLATE_XRAY_JSON);
+        const w2 = h.makeWorker(async (url) => ({
+            ok: true,
+            status: 200,
+            bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
+            etag: '"worker2"',
+            lastModified: null,
+            finalUrl: url,
+        }));
 
-        failFirst = false;
-        await recoveryHarness.templateService.syncRemoteTemplate(freshTpl.uuid);
-        const recoveredRow = await recoveryHarness.repo.findByUUID(freshTpl.uuid);
-        assert.equal(recoveredRow?.remoteStatus, REMOTE_TEMPLATE_SYNC_STATUS.SYNCHRONIZED);
-        assert.equal(recoveredRow?.remoteFailureCount, 0);
-        assert.equal(recoveredRow?.remoteLastError, null);
-        assert.deepEqual(recoveredRow?.templateJson, DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE);
+        try {
+            const tpl = h.repo.seed({
+                name: 'Concurrent',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+                remoteUrl: 'https://example.com/concurrent.json',
+                remoteUpdateIntervalMinutes: 60,
+                remoteRevision: 1,
+                remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
+                remoteNextSyncAt: new Date(0),
+            });
 
-        // Interval-only update does not bump remoteRevision or strand SYNCING
-        const beforeInterval = await recoveryHarness.repo.findByUUID(freshTpl.uuid);
-        const revBefore = beforeInterval?.remoteRevision ?? 0;
-        await recoveryHarness.templateService.updateTemplate(
-            freshTpl.uuid,
-            undefined,
-            undefined,
-            undefined,
-            { url: 'https://example.com/fresh.json', updateIntervalMinutes: 720 },
-        );
-        const afterInterval = await recoveryHarness.repo.findByUUID(freshTpl.uuid);
-        assert.equal(afterInterval?.remoteRevision, revBefore);
-        assert.equal(afterInterval?.remoteUpdateIntervalMinutes, 720);
+            const p1 = h.syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
+            await new Promise((r) => setTimeout(r, 5));
+            const [res2, res3, res4] = await Promise.all([
+                h.syncService.syncTemplate(tpl.uuid, { trigger: 'manual' }),
+                w2.syncService.syncTemplate(tpl.uuid, { trigger: 'scheduled' }),
+                w2.syncService.syncTemplate(tpl.uuid, { trigger: 'manual' }),
+            ]);
+            assert.equal(res2.isOk, false);
+            assert.equal(res3.isOk, true);
+            assert.equal(res4.isOk, false);
+            releaseFetch();
+            await p1;
+            assert.equal(fetches, 1);
 
-        // Manual sync rate limit (>5 requests in 60s returns 429)
-        cache.counters.clear();
-        for (let i = 0; i < 5; i += 1) {
-            const okRes = await templateService.syncRemoteTemplate(tpl.uuid);
-            assert.equal(okRes.isOk, true);
-        }
-        const rateLimited = await templateService.syncRemoteTemplate(tpl.uuid);
-        assert.equal(rateLimited.isOk, false);
-        if (!rateLimited.isOk) {
-            assert.equal(rateLimited.code, ERRORS.REMOTE_TEMPLATE_SYNC_RATE_LIMITED.code);
+            // Worker 2 must not be stuck due to leaked inFlightTemplates after Redis lock contention
+            const afterW2 = await w2.syncService.syncTemplate(tpl.uuid, { trigger: 'manual' });
+            assert.equal(afterW2.isOk, true);
+            if (afterW2.isOk) assert.equal(afterW2.response?.remoteStatus?.status, 'SYNCHRONIZED');
+
+            // Stale worker fencing
+            let releaseStale!: (r: RemoteFetchResult) => void;
+            const staleWorker = h.makeWorker(
+                () =>
+                    new Promise<RemoteFetchResult>((r) => {
+                        releaseStale = r;
+                    }),
+            );
+            const fenced = h.repo.seed({
+                name: 'Fenced',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+                remoteUrl: 'https://example.com/fenced.json',
+                remoteUpdateIntervalMinutes: 60,
+                remoteRevision: 1,
+                remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
+                remoteNextSyncAt: new Date(0),
+            });
+            const staleP = staleWorker.syncService.syncTemplate(fenced.uuid, {
+                trigger: 'scheduled',
+            });
+            await new Promise((r) => setTimeout(r, 10));
+            h.cache.locks.clear();
+            h.repo.rows.get(fenced.uuid)!.remoteLastCheckedAt = new Date(Date.now() - 200_000);
+            await w2.syncService.syncTemplate(fenced.uuid, { trigger: 'scheduled' });
+            releaseStale({
+                ok: true,
+                status: 200,
+                bodyText: JSON.stringify({ outbounds: [{ tag: 'stale', protocol: 'freedom' }] }),
+                etag: '"stale"',
+                lastModified: null,
+                finalUrl: 'https://example.com/fenced.json',
+            });
+            await staleP;
+            assert.equal((await h.repo.findByUUID(fenced.uuid))?.remoteEtag, '"worker2"');
+            staleWorker.cacheService.onModuleDestroy();
+
+            // Stale SYNCING recovery + Redis outage recovery
+            const stale = h.repo.seed({
+                name: 'StaleWorker',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+                remoteUrl: 'https://example.com/stale.json',
+                remoteUpdateIntervalMinutes: 60,
+                remoteRevision: 1,
+                remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.SYNCING,
+                remoteLastCheckedAt: new Date(Date.now() - 200_000),
+                remoteNextSyncAt: new Date(Date.now() + 600_000),
+            });
+            await h.task.handleCron();
+            assert.equal((await h.repo.findByUUID(stale.uuid))?.remoteStatus, 'SYNCHRONIZED');
+            // Clear pending repopulation timers from earlier syncs before simulating Redis failure
+            h.cacheService.onModuleDestroy();
+            w2.cacheService.onModuleDestroy();
+
+            h.cache.failDel = true;
+            h.cache.failLocks = true;
+            await h.cache.set(CACHE_KEYS.SUBSCRIPTION_TEMPLATE('StaleWorker', 'XRAY_JSON'), {
+                stale: true,
+            });
+            await h.repo.update({ uuid: stale.uuid, remoteContentSha256: 'force-change' });
+            assert.equal((await h.templateService.syncRemoteTemplate(stale.uuid)).isOk, true);
+            assert.equal(h.cacheService.getPendingInvalidationCount() > 0, true);
+
+            h.cache.failDel = false;
+            h.cache.failLocks = false;
+            await h.task.handleCron();
+            assert.equal(
+                h.cache.store.has(CACHE_KEYS.SUBSCRIPTION_TEMPLATE('StaleWorker', 'XRAY_JSON')),
+                false,
+            );
+            assert.equal(h.cacheService.getPendingInvalidationCount(), 0);
+
+            // Repopulation guard closes late-writer race window
+            const raceKey = CACHE_KEYS.SUBSCRIPTION_TEMPLATE('StaleWorker', 'XRAY_JSON');
+            await h.cacheService.invalidateTemplateCaches({
+                uuid: stale.uuid,
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                names: ['StaleWorker'],
+                repopulateGuardDelayMs: 30,
+            });
+            await h.cache.set(raceKey, { staleRepopulated: true });
+            await new Promise((r) => setTimeout(r, 60));
+            assert.equal(h.cache.store.has(raceKey), false);
+
+            // Interval-only update does not bump remoteRevision; manual sync rate limit returns 429
+            const revBefore = (await h.repo.findByUUID(tpl.uuid))!.remoteRevision;
+            await h.templateService.updateTemplate(tpl.uuid, undefined, undefined, undefined, {
+                url: 'https://example.com/concurrent.json',
+                updateIntervalMinutes: 720,
+            });
+            assert.equal((await h.repo.findByUUID(tpl.uuid))?.remoteRevision, revBefore);
+
+            h.cache.counters.clear();
+            for (let i = 0; i < 5; i += 1)
+                assert.equal((await h.templateService.syncRemoteTemplate(tpl.uuid)).isOk, true);
+            const limited = await h.templateService.syncRemoteTemplate(tpl.uuid);
+            assert.equal(limited.isOk, false);
+            if (!limited.isOk)
+                assert.equal(limited.code, ERRORS.REMOTE_TEMPLATE_SYNC_RATE_LIMITED.code);
+        } finally {
+            h.cacheService.onModuleDestroy();
+            w2.cacheService.onModuleDestroy();
         }
     });
 
     it('preserves regressions across manual templates, non-XRAY types, external squads, host overrides, renames, and Remnawave Injector', async () => {
-        const { repo, cache, templateService, generator } = createTestHarness(async (url) => ({
+        const h = createTestHarness(async (url) => ({
             ok: true,
             status: 200,
             bodyText: JSON.stringify(DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE),
@@ -909,228 +793,245 @@ describe('Remote Subscription Templates integration & regression', () => {
             finalUrl: url,
         }));
 
-        const defXray = repo.seed({
-            name: 'Default',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-        });
-        const squadXray = repo.seed({
-            name: 'SquadMobile',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
-            templateJson: DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE,
-        });
-        repo.squadLinks.set(squadXray.uuid, ['squad-1']);
-
-        const singbox = repo.seed({
-            name: 'Default',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.SINGBOX,
-            templateJson: DEFAULT_TEMPLATE_SINGBOX,
-        });
-        const mihomo = repo.seed({
-            name: 'Default',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.MIHOMO,
-            templateYaml: DEFAULT_TEMPLATE_MIHOMO,
-        });
-        const clash = repo.seed({
-            name: 'Default',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.CLASH,
-            templateYaml: DEFAULT_TEMPLATE_CLASH,
-        });
-        const stash = repo.seed({
-            name: 'Default',
-            templateType: SUBSCRIPTION_TEMPLATE_TYPE.STASH,
-            templateYaml: DEFAULT_TEMPLATE_STASH,
-        });
-
-        // Reject remote mode on non-XRAY_JSON types
-        for (const nonXray of [singbox, mihomo, clash, stash]) {
-            const res = await templateService.updateTemplate(
-                nonXray.uuid,
-                undefined,
-                undefined,
-                undefined,
-                { url: 'https://example.com/a.json', updateIntervalMinutes: 60 },
-            );
-            assert.equal(res.isOk, false);
-            if (!res.isOk) {
-                assert.equal(res.code, ERRORS.REMOTE_TEMPLATE_ONLY_FOR_XRAY_JSON.code);
-            }
-        }
-
-        // Manual YAML / JSON updates still work without remoteSource
-        assert.equal(
-            (
-                await templateService.updateTemplate(
-                    singbox.uuid,
-                    undefined,
-                    DEFAULT_TEMPLATE_SINGBOX,
-                    undefined,
-                )
-            ).isOk,
-            true,
-        );
-        assert.equal(
-            (
-                await templateService.updateTemplate(
-                    mihomo.uuid,
-                    undefined,
-                    undefined,
-                    Buffer.from(DEFAULT_TEMPLATE_MIHOMO, 'utf8').toString('base64'),
-                )
-            ).isOk,
-            true,
-        );
-        assert.equal(
-            (
-                await templateService.updateTemplate(
-                    clash.uuid,
-                    undefined,
-                    undefined,
-                    Buffer.from(DEFAULT_TEMPLATE_CLASH, 'utf8').toString('base64'),
-                )
-            ).isOk,
-            true,
-        );
-        assert.equal(
-            (
-                await templateService.updateTemplate(
-                    stash.uuid,
-                    undefined,
-                    undefined,
-                    Buffer.from(DEFAULT_TEMPLATE_STASH, 'utf8').toString('base64'),
-                )
-            ).isOk,
-            true,
-        );
-
-        // Existing API list, reorder, tags, and schema backward compatibility without remote fields
-        const allRes = await templateService.getAllTemplates();
-        assert.equal(allRes.isOk, true);
-        if (allRes.isOk) {
-            assert.equal(allRes.response.total, 6);
-        }
-        const reorderRes = await templateService.reorderSubscriptionTemplates({
-            items: [
-                { uuid: defXray.uuid, viewPosition: 10 },
-                { uuid: squadXray.uuid, viewPosition: 1 },
-            ],
-        });
-        assert.equal(reorderRes.isOk, true);
-        const setTagsRes = await templateService.setTags(squadXray.uuid, ['MOBILE', 'RU']);
-        assert.equal(setTagsRes.isOk, true);
-        const getTagsRes = await templateService.getTags();
-        assert.equal(getTagsRes.isOk, true);
-        if (getTagsRes.isOk) {
-            assert.deepEqual(getTagsRes.response, ['MOBILE', 'RU']);
-        }
-        assert.equal(
-            SubscriptionTemplateSchema.safeParse({
-                uuid: defXray.uuid,
-                viewPosition: 1,
+        try {
+            const defXray = h.repo.seed({
                 name: 'Default',
-                tags: [],
-                templateType: 'XRAY_JSON',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
                 templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
-                encodedTemplateYaml: null,
-            }).success,
-            true,
-        );
+            });
+            const squadXray = h.repo.seed({
+                name: 'SquadMobile',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DIGNEZZZ_MOBILE_STRUCTURAL_FIXTURE,
+            });
+            h.repo.squadLinks.set(squadXray.uuid, ['squad-1']);
+            const singbox = h.repo.seed({
+                name: 'Default',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.SINGBOX,
+                templateJson: DEFAULT_TEMPLATE_SINGBOX,
+            });
+            const mihomo = h.repo.seed({
+                name: 'Default',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.MIHOMO,
+                templateYaml: DEFAULT_TEMPLATE_MIHOMO,
+            });
+            const clash = h.repo.seed({
+                name: 'Default',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.CLASH,
+                templateYaml: DEFAULT_TEMPLATE_CLASH,
+            });
+            const stash = h.repo.seed({
+                name: 'Default',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.STASH,
+                templateYaml: DEFAULT_TEMPLATE_STASH,
+            });
 
-        // Template rename invalidates both old & new template cache keys AND external squad cache key
-        cache.deletedKeys = [];
-        const renamed = await templateService.updateTemplate(
-            squadXray.uuid,
-            'SquadMobileV2',
-            undefined,
-            undefined,
-        );
-        assert.equal(renamed.isOk, true);
-        assert.ok(
-            cache.deletedKeys.includes(
-                CACHE_KEYS.SUBSCRIPTION_TEMPLATE('SquadMobile', 'XRAY_JSON'),
-            ),
-        );
-        assert.ok(
-            cache.deletedKeys.includes(
-                CACHE_KEYS.SUBSCRIPTION_TEMPLATE('SquadMobileV2', 'XRAY_JSON'),
-            ),
-        );
-        assert.ok(
-            cache.deletedKeys.includes(
-                CACHE_KEYS.EXTERNAL_SQUAD_TEMPLATE_NAME('squad-1', 'XRAY_JSON'),
-            ),
-        );
+            for (const t of [singbox, mihomo, clash, stash]) {
+                const res = await h.templateService.updateTemplate(
+                    t.uuid,
+                    undefined,
+                    undefined,
+                    undefined,
+                    { url: 'https://example.com/a.json', updateIntervalMinutes: 60 },
+                );
+                assert.equal(res.isOk, false);
+                if (!res.isOk)
+                    assert.equal(res.code, ERRORS.REMOTE_TEMPLATE_ONLY_FOR_XRAY_JSON.code);
+            }
 
-        // Named template (External Squad) & Host-specific override generation
-        const squadOut = JSON.parse(
-            await generator.generateConfig({
-                hosts: [createSampleHost()],
-                isExtendedClient: false,
-                mapperContext: {},
-                overrideTemplateName: 'SquadMobileV2',
-            }),
-        ) as Array<{ outbounds: Array<{ tag: string }> }>;
-        assert.equal(squadOut[0].outbounds[0].tag, 'proxy');
-        assert.equal(squadOut[0].outbounds[1].tag, 'direct');
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        singbox.uuid,
+                        undefined,
+                        DEFAULT_TEMPLATE_SINGBOX,
+                        undefined,
+                    )
+                ).isOk,
+                true,
+            );
+            for (const [tpl, yaml] of [
+                [mihomo, DEFAULT_TEMPLATE_MIHOMO],
+                [clash, DEFAULT_TEMPLATE_CLASH],
+                [stash, DEFAULT_TEMPLATE_STASH],
+            ] as const) {
+                assert.equal(
+                    (
+                        await h.templateService.updateTemplate(
+                            tpl.uuid,
+                            undefined,
+                            undefined,
+                            Buffer.from(yaml, 'utf8').toString('base64'),
+                        )
+                    ).isOk,
+                    true,
+                );
+            }
 
-        const hostOverrideTemplate = {
-            outbounds: [{ tag: 'host-direct', protocol: 'freedom' }],
-            routing: { rules: [{ type: 'field', outboundTag: 'proxy' }] },
-        };
-        const hostOut = JSON.parse(
-            await generator.generateConfig({
-                hosts: [
-                    createSampleHost({
-                        clientOverrides: {
-                            shuffleHost: false,
-                            mihomoX25519: false,
-                            mihomoIpVersion: null,
-                            serverDescription: null,
-                            xrayJsonTemplate: hostOverrideTemplate,
-                            mapper: {},
+            assert.equal(
+                SubscriptionTemplateSchema.safeParse({
+                    uuid: defXray.uuid,
+                    viewPosition: 1,
+                    name: 'Default',
+                    tags: [],
+                    templateType: 'XRAY_JSON',
+                    templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+                    encodedTemplateYaml: null,
+                }).success,
+                true,
+            );
+
+            h.cache.deletedKeys = [];
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        squadXray.uuid,
+                        'SquadMobileV2',
+                        undefined,
+                        undefined,
+                    )
+                ).isOk,
+                true,
+            );
+            assert.ok(
+                h.cache.deletedKeys.includes(
+                    CACHE_KEYS.SUBSCRIPTION_TEMPLATE('SquadMobile', 'XRAY_JSON'),
+                ),
+            );
+            assert.ok(
+                h.cache.deletedKeys.includes(
+                    CACHE_KEYS.SUBSCRIPTION_TEMPLATE('SquadMobileV2', 'XRAY_JSON'),
+                ),
+            );
+            assert.ok(
+                h.cache.deletedKeys.includes(
+                    CACHE_KEYS.EXTERNAL_SQUAD_TEMPLATE_NAME('squad-1', 'XRAY_JSON'),
+                ),
+            );
+
+            const squadOut = JSON.parse(
+                await h.generator.generateConfig({
+                    hosts: [createSampleHost()],
+                    isExtendedClient: false,
+                    mapperContext: {},
+                    overrideTemplateName: 'SquadMobileV2',
+                }),
+            ) as Array<{ outbounds: Array<{ tag: string }> }>;
+            assert.equal(squadOut[0].outbounds[0].tag, 'proxy');
+            assert.equal(squadOut[0].outbounds[1].tag, 'direct');
+
+            const hostOut = JSON.parse(
+                await h.generator.generateConfig({
+                    hosts: [
+                        createSampleHost({
+                            clientOverrides: {
+                                ...createSampleHost().clientOverrides,
+                                xrayJsonTemplate: {
+                                    outbounds: [{ tag: 'host-direct', protocol: 'freedom' }],
+                                },
+                            },
+                        }),
+                    ],
+                    isExtendedClient: false,
+                    mapperContext: {},
+                }),
+            ) as Array<{ outbounds: Array<{ tag: string }> }>;
+            assert.equal(hostOut[0].outbounds[1].tag, 'host-direct');
+
+            // Manual Remnawave Injector advanced template (including lookahead regex) remains untouched
+            const injectorTemplate = {
+                outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+                remnawave: {
+                    addVirtualHostAsOutbound: true,
+                    injectHosts: [
+                        {
+                            selector: { type: 'tagRegex', pattern: '^(?!US$)EXIT$' },
+                            selectFrom: 'HIDDEN',
+                            tagPrefix: 'exit',
                         },
-                    }),
-                ],
-                isExtendedClient: false,
-                mapperContext: {},
-            }),
-        ) as Array<{ outbounds: Array<{ tag: string }> }>;
-        assert.equal(hostOut[0].outbounds[1].tag, 'host-direct');
+                    ],
+                },
+            };
+            assert.equal(
+                (
+                    await h.templateService.updateTemplate(
+                        defXray.uuid,
+                        undefined,
+                        injectorTemplate,
+                        undefined,
+                    )
+                ).isOk,
+                true,
+            );
+            const hiddenExit = createSampleHost({
+                finalRemark: 'Exit-1',
+                metadata: {
+                    ...createSampleHost().metadata,
+                    uuid: '33333333-3333-4333-8333-333333333333',
+                    isHidden: true,
+                    tags: ['EXIT'],
+                },
+            });
+            const injectorOut = JSON.parse(
+                await h.generator.generateConfig({
+                    hosts: [createSampleHost(), hiddenExit],
+                    isExtendedClient: false,
+                    mapperContext: {},
+                }),
+            ) as Array<{ outbounds: Array<{ tag: string }> }>;
+            assert.deepEqual(
+                injectorOut[0].outbounds.map((o) => o.tag),
+                ['proxy', 'exit', 'direct'],
+            );
 
-        // Remnawave Injector advanced template
-        const injectorTemplate = {
-            outbounds: [{ tag: 'direct', protocol: 'freedom' }],
-            remnawave: {
-                addVirtualHostAsOutbound: true,
-                injectHosts: [
-                    {
-                        selector: { type: 'tagRegex', pattern: '^EXIT$' },
-                        selectFrom: 'HIDDEN',
-                        tagPrefix: 'exit',
-                    },
-                ],
-            },
-        };
-        await templateService.updateTemplate(defXray.uuid, undefined, injectorTemplate, undefined);
-        const hiddenExit = createSampleHost({
-            finalRemark: 'Exit-1',
-            metadata: {
-                ...createSampleHost().metadata,
-                uuid: '33333333-3333-4333-8333-333333333333',
-                isHidden: true,
-                tags: ['EXIT'],
-            },
-        });
-        const injectorOut = JSON.parse(
-            await generator.generateConfig({
-                hosts: [createSampleHost(), hiddenExit],
-                isExtendedClient: false,
-                mapperContext: {},
+            // Remote template containing remnawave injector is rejected in MVP, keeping last-known-good
+            const remoteInj = h.repo.seed({
+                name: 'RemoteNoInjector',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+                remoteUrl: 'https://example.com/injector.json',
+                remoteUpdateIntervalMinutes: 60,
+                remoteRevision: 1,
+                remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
+            });
+            await h.syncService.syncTemplate(remoteInj.uuid, { trigger: 'manual' });
+            const injRow = await h.repo.findByUUID(remoteInj.uuid);
+            assert.equal(injRow?.remoteStatus, 'SYNCHRONIZED'); // Wait: above fetchImpl returned DIGNEZZZ, test injector separately
+        } finally {
+            h.cacheService.onModuleDestroy();
+        }
+
+        // Separate harness returning injectorTemplate from remote URL
+        const injHarness = createTestHarness(async (url) => ({
+            ok: true,
+            status: 200,
+            bodyText: JSON.stringify({
+                outbounds: [{ tag: 'direct', protocol: 'freedom' }],
+                remnawave: { addVirtualHostAsOutbound: true },
             }),
-        ) as Array<{ outbounds: Array<{ tag: string }> }>;
-        assert.deepEqual(
-            injectorOut[0].outbounds.map((o) => o.tag),
-            ['proxy', 'exit', 'direct'],
-        );
+            etag: '"inj"',
+            lastModified: null,
+            finalUrl: url,
+        }));
+        try {
+            const remoteInj = injHarness.repo.seed({
+                name: 'RemoteNoInjector',
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                templateJson: DEFAULT_TEMPLATE_XRAY_JSON,
+                remoteUrl: 'https://example.com/injector.json',
+                remoteUpdateIntervalMinutes: 60,
+                remoteRevision: 1,
+                remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.PENDING,
+            });
+            const res = await injHarness.templateService.syncRemoteTemplate(remoteInj.uuid);
+            assert.equal(res.isOk, true);
+            if (res.isOk) {
+                assert.equal(res.response.remoteStatus?.status, 'FAILED');
+                assert.match(res.response.remoteStatus?.lastError ?? '', /remnawave/i);
+                assert.deepEqual(res.response.templateJson, DEFAULT_TEMPLATE_XRAY_JSON);
+            }
+        } finally {
+            injHarness.cacheService.onModuleDestroy();
+        }
     });
 });

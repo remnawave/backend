@@ -29,6 +29,7 @@ import { SubscriptionTemplateService } from './subscription-template.service';
     ],
     exports: [
         SubscriptionTemplateService,
+        SubscriptionTemplateCacheService,
         RemoteTemplateSyncService,
         RenderTemplatesService,
         ...TEMPLATE_RENDERERS,
