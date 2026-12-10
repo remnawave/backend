@@ -51,4 +51,6 @@ export const JOBS_INTERVALS = {
     CRM: {
         INFRA_BILLING_NODES_NOTIFICATIONS: CronExpression.EVERY_DAY_AT_5PM,
     },
+
+    SYNC_REMOTE_TEMPLATES: CronExpression.EVERY_MINUTE,
 } as const;

@@ -334,6 +334,20 @@ model SubscriptionTemplate {
   templateYaml String?  @map("template_yaml")
   templateJson Json?    @map("template_json")
 
+  remoteUrl                   String?   @map("remote_url") @db.VarChar(2048)
+  remoteUpdateIntervalMinutes Int?      @map("remote_update_interval_minutes")
+  remoteRevision              Int       @default(0) @map("remote_revision")
+  remoteStatus                String?   @map("remote_status") @db.VarChar(32)
+  remoteLastCheckedAt         DateTime? @map("remote_last_checked_at")
+  remoteLastSyncedAt          DateTime? @map("remote_last_synced_at")
+  remoteLastContentUpdatedAt  DateTime? @map("remote_last_content_updated_at")
+  remoteNextSyncAt            DateTime? @map("remote_next_sync_at")
+  remoteEtag                  String?   @map("remote_etag") @db.VarChar(512)
+  remoteLastModified          String?   @map("remote_last_modified") @db.VarChar(128)
+  remoteContentSha256         String?   @map("remote_content_sha256") @db.VarChar(64)
+  remoteLastError             String?   @map("remote_last_error") @db.Text
+  remoteFailureCount          Int       @default(0) @map("remote_failure_count")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
@@ -341,6 +355,7 @@ model SubscriptionTemplate {
   hosts                   Hosts[]
 
   @@unique([templateType, name])
+  @@index([remoteNextSyncAt])
   @@map("subscription_templates")
 }
 

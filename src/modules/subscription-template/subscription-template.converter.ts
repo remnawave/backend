@@ -20,6 +20,20 @@ const entityToModel = (entity: SubscriptionTemplateEntity): SubscriptionTemplate
         templateYaml: entity.templateYaml,
         templateJson: entity.templateJson,
 
+        remoteUrl: entity.remoteUrl,
+        remoteUpdateIntervalMinutes: entity.remoteUpdateIntervalMinutes,
+        remoteRevision: entity.remoteRevision,
+        remoteStatus: entity.remoteStatus,
+        remoteLastCheckedAt: entity.remoteLastCheckedAt,
+        remoteLastSyncedAt: entity.remoteLastSyncedAt,
+        remoteLastContentUpdatedAt: entity.remoteLastContentUpdatedAt,
+        remoteNextSyncAt: entity.remoteNextSyncAt,
+        remoteEtag: entity.remoteEtag,
+        remoteLastModified: entity.remoteLastModified,
+        remoteContentSha256: entity.remoteContentSha256,
+        remoteLastError: entity.remoteLastError,
+        remoteFailureCount: entity.remoteFailureCount,
+
         createdAt: entity.createdAt,
         updatedAt: entity.updatedAt,
     };

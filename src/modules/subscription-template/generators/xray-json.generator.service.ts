@@ -7,6 +7,7 @@ import type {
 } from '@libs/contracts/models';
 
 import { applyHostMapper, IHostMapperContext } from '../host-mapper';
+import { isSafeRegexPattern, sanitizeRemoteSyncError } from '../remote';
 import { ResolvedProxyConfig } from '../resolve-proxy/interfaces';
 import { SubscriptionTemplateService } from '../subscription-template.service';
 import {
@@ -402,11 +403,21 @@ export class XrayJsonGeneratorService {
         );
     }
 
+    private static readonly MAX_INJECTED_OUTBOUNDS_PER_HOST = 256;
+
     private parseRegex(pattern: string): RegExp | null {
+        if (!isSafeRegexPattern(pattern)) {
+            this.logger.error(
+                `Unsafe or invalid regex pattern for injectHosts entry: ${sanitizeRemoteSyncError(pattern)}`,
+            );
+            return null;
+        }
         try {
             return new RegExp(pattern);
         } catch {
-            this.logger.error(`Invalid regex pattern for injectHosts entry: ${pattern}`);
+            this.logger.error(
+                `Invalid regex pattern for injectHosts entry: ${sanitizeRemoteSyncError(pattern)}`,
+            );
             return null;
         }
     }
@@ -492,7 +503,7 @@ export class XrayJsonGeneratorService {
                     mapperContext,
                 );
             }),
-        ];
+        ].slice(0, XrayJsonGeneratorService.MAX_INJECTED_OUTBOUNDS_PER_HOST);
 
         const config: XrayJsonConfig = {
             ...template,

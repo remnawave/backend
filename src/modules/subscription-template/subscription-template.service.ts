@@ -6,7 +6,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { RawCacheService } from '@common/raw-cache';
 import { fail, ok, TResult } from '@common/types';
 import { YAML_MERGE_SCHEMA } from '@common/utils';
-import { CACHE_KEYS, ERRORS, TSubscriptionTemplateType } from '@libs/contracts/constants';
+import {
+    CACHE_KEYS,
+    ERRORS,
+    REMOTE_TEMPLATE_SYNC_STATUS,
+    SUBSCRIPTION_TEMPLATE_TYPE,
+    TSubscriptionTemplateType,
+} from '@libs/contracts/constants';
 import { RemnawaveInjectorSchema } from '@libs/contracts/models';
 
 import {
@@ -20,7 +26,18 @@ import { ReorderSubscriptionTemplatesBodyDto } from './dtos';
 import { SubscriptionTemplateEntity } from './entities/subscription-template.entity';
 import { BaseTemplateResponseModel } from './models/base-template.response.model';
 import { GetSubscriptionTemplatesResponseModel } from './models/get-templates.response.model';
+import {
+    checkObjectSafety,
+    computeNextSyncAt,
+    isSafeRegexPattern,
+    isValidRemoteUpdateIntervalMinutes,
+    RemoteTemplateSyncService,
+    sanitizeRemoteSyncError,
+    validateAndNormalizeRemoteTemplateUrl,
+    validateXrayJsonTemplate,
+} from './remote';
 import { SubscriptionTemplateRepository } from './repositories/subscription-template.repository';
+import { SubscriptionTemplateCacheService } from './subscription-template-cache.service';
 
 const DEFAULT_TEMPLATE_NAME = 'Default';
 
@@ -31,6 +48,8 @@ export class SubscriptionTemplateService {
     constructor(
         private readonly subscriptionTemplateRepository: SubscriptionTemplateRepository,
         private readonly rawCacheService: RawCacheService,
+        private readonly cacheService: SubscriptionTemplateCacheService,
+        private readonly remoteTemplateSyncService: RemoteTemplateSyncService,
     ) {}
 
     public async getAllTemplates(): Promise<TResult<GetSubscriptionTemplatesResponseModel>> {
@@ -64,6 +83,7 @@ export class SubscriptionTemplateService {
         name: string | undefined,
         templateJson: object | undefined,
         encodedTemplateYaml: string | undefined,
+        remoteSource?: { url: string; updateIntervalMinutes: number } | null,
     ): Promise<TResult<BaseTemplateResponseModel>> {
         try {
             const template = await this.subscriptionTemplateRepository.findByUUID(uuid);
@@ -96,6 +116,37 @@ export class SubscriptionTemplateService {
                 return fail(ERRORS.TEMPLATE_JSON_AND_YAML_CANNOT_BE_UPDATED_SIMULTANEOUSLY);
             }
 
+            if (remoteSource !== undefined && remoteSource !== null) {
+                if (template.templateType !== SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON) {
+                    return fail(ERRORS.REMOTE_TEMPLATE_ONLY_FOR_XRAY_JSON);
+                }
+
+                if (templateJson !== undefined || encodedTemplateYaml !== undefined) {
+                    return fail(ERRORS.REMOTE_TEMPLATE_CANNOT_BE_EDITED_MANUALLY);
+                }
+
+                if (!isValidRemoteUpdateIntervalMinutes(remoteSource.updateIntervalMinutes)) {
+                    return fail(
+                        ERRORS.INVALID_REMOTE_TEMPLATE_URL.withMessage(
+                            'Remote template update interval must be between 15 and 1440 minutes',
+                        ),
+                    );
+                }
+            } else if (
+                remoteSource === undefined &&
+                template.remoteUrl !== null &&
+                (templateJson !== undefined || encodedTemplateYaml !== undefined)
+            ) {
+                return fail(ERRORS.REMOTE_TEMPLATE_CANNOT_BE_EDITED_MANUALLY);
+            }
+
+            if (isJsonTemplate && templateJson && typeof templateJson === 'object') {
+                const safetyError = checkObjectSafety(templateJson);
+                if (safetyError) {
+                    return fail(ERRORS.INVALID_XRAY_JSON_TEMPLATE.withMessage(safetyError));
+                }
+            }
+
             if (
                 isJsonTemplate &&
                 templateJson &&
@@ -110,16 +161,13 @@ export class SubscriptionTemplateService {
                     if (
                         (injector.selector.type === 'remarkRegex' ||
                             injector.selector.type === 'tagRegex') &&
-                        typeof injector.selector.pattern === 'string'
+                        typeof injector.selector.pattern === 'string' &&
+                        !isSafeRegexPattern(injector.selector.pattern)
                     ) {
-                        try {
-                            new RegExp(injector.selector.pattern);
-                        } catch (error: unknown) {
-                            this.logger.error(
-                                `Invalid regex pattern for injectHosts entry: ${injector.selector.pattern}, ${(error as Error).message}`,
-                            );
-                            return fail(ERRORS.INVALID_REMNAWAVE_INJECTOR);
-                        }
+                        this.logger.error(
+                            `Invalid or unsafe regex pattern for injectHosts entry: ${sanitizeRemoteSyncError(injector.selector.pattern)}`,
+                        );
+                        return fail(ERRORS.INVALID_REMNAWAVE_INJECTOR);
                     }
 
                     if (
@@ -128,12 +176,85 @@ export class SubscriptionTemplateService {
                         !injector.useHostTagAsTag
                     ) {
                         this.logger.error(
-                            `At least one of tagPrefix, useHostRemarkAsTag, or useHostTagAsTag must be provided for injectHosts entry: ${JSON.stringify(injector)}`,
+                            'At least one of tagPrefix, useHostRemarkAsTag, or useHostTagAsTag must be provided for injectHosts entry',
                         );
                         return fail(ERRORS.INVALID_REMNAWAVE_INJECTOR);
                     }
                 }
             }
+
+            if (
+                template.templateType === SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON &&
+                templateJson !== undefined
+            ) {
+                const xrayValidation = validateXrayJsonTemplate(templateJson, {
+                    strictReferences: false,
+                    requireRecognizedSection: false,
+                });
+                if (!xrayValidation.ok) {
+                    return fail(
+                        ERRORS.INVALID_XRAY_JSON_TEMPLATE.withMessage(xrayValidation.reason),
+                    );
+                }
+            }
+
+            const remotePatch: Partial<SubscriptionTemplateEntity> & {
+                incrementRemoteRevision?: boolean;
+            } = {};
+
+            if (remoteSource !== undefined && remoteSource !== null) {
+                const urlCheck = validateAndNormalizeRemoteTemplateUrl(remoteSource.url);
+                if (!urlCheck.ok) {
+                    return fail(ERRORS.INVALID_REMOTE_TEMPLATE_URL.withMessage(urlCheck.reason));
+                }
+
+                const urlChanged = urlCheck.originalUrl !== template.remoteUrl;
+                const intervalChanged =
+                    remoteSource.updateIntervalMinutes !== template.remoteUpdateIntervalMinutes;
+
+                if (urlChanged) {
+                    remotePatch.remoteUrl = urlCheck.originalUrl;
+                    remotePatch.remoteUpdateIntervalMinutes = remoteSource.updateIntervalMinutes;
+                    remotePatch.incrementRemoteRevision = true;
+                    remotePatch.remoteStatus = REMOTE_TEMPLATE_SYNC_STATUS.PENDING;
+                    remotePatch.remoteNextSyncAt = new Date();
+                    remotePatch.remoteEtag = null;
+                    remotePatch.remoteLastModified = null;
+                    remotePatch.remoteContentSha256 = null;
+                    remotePatch.remoteLastError = null;
+                    remotePatch.remoteFailureCount = 0;
+                } else if (intervalChanged) {
+                    remotePatch.remoteUpdateIntervalMinutes = remoteSource.updateIntervalMinutes;
+                    remotePatch.remoteNextSyncAt = template.remoteLastCheckedAt
+                        ? computeNextSyncAt(
+                              template.remoteLastCheckedAt,
+                              remoteSource.updateIntervalMinutes,
+                              { jitterRatio: 0 },
+                          )
+                        : new Date();
+                }
+            } else if (remoteSource === null && template.remoteUrl !== null) {
+                remotePatch.remoteUrl = null;
+                remotePatch.remoteUpdateIntervalMinutes = null;
+                remotePatch.incrementRemoteRevision = true;
+                remotePatch.remoteStatus = null;
+                remotePatch.remoteLastCheckedAt = null;
+                remotePatch.remoteLastSyncedAt = null;
+                remotePatch.remoteLastContentUpdatedAt = null;
+                remotePatch.remoteNextSyncAt = null;
+                remotePatch.remoteEtag = null;
+                remotePatch.remoteLastModified = null;
+                remotePatch.remoteContentSha256 = null;
+                remotePatch.remoteLastError = null;
+                remotePatch.remoteFailureCount = 0;
+            }
+
+            const isRenamed = Boolean(name && name !== template.name);
+            const externalSquadUuids = isRenamed
+                ? await this.subscriptionTemplateRepository.findExternalSquadUuidsByTemplateUuid(
+                      template.uuid,
+                  )
+                : [];
 
             const updatedTemplate = await this.subscriptionTemplateRepository.update({
                 uuid: template.uuid,
@@ -142,9 +263,17 @@ export class SubscriptionTemplateService {
                 templateYaml: encodedTemplateYaml
                     ? Buffer.from(encodedTemplateYaml, 'base64').toString('utf8')
                     : undefined,
+                ...remotePatch,
             });
 
-            await this.removeCachedTemplate(template.uuid, template.templateType, template.name);
+            if (isRenamed || templateJson !== undefined || encodedTemplateYaml !== undefined) {
+                await this.cacheService.invalidateTemplateCaches({
+                    uuid: template.uuid,
+                    templateType: template.templateType,
+                    names: [template.name, updatedTemplate.name],
+                    externalSquadUuids,
+                });
+            }
 
             return ok(new BaseTemplateResponseModel(updatedTemplate));
         } catch (error) {
@@ -166,6 +295,22 @@ export class SubscriptionTemplateService {
         }
     }
 
+    public async syncRemoteTemplate(uuid: string): Promise<TResult<BaseTemplateResponseModel>> {
+        const result = await this.remoteTemplateSyncService.syncTemplate(uuid, {
+            trigger: 'manual',
+        });
+
+        if (!result.isOk) {
+            return result;
+        }
+
+        if (!result.response) {
+            return fail(ERRORS.SYNC_REMOTE_SUBSCRIPTION_TEMPLATE_ERROR);
+        }
+
+        return ok(result.response);
+    }
+
     public async deleteTemplate(uuid: string): Promise<TResult<boolean>> {
         try {
             const template = await this.subscriptionTemplateRepository.findByUUID(uuid);
@@ -178,9 +323,19 @@ export class SubscriptionTemplateService {
                 return fail(ERRORS.RESERVED_TEMPLATE_CANNOT_BE_DELETED);
             }
 
-            await this.removeCachedTemplate(template.uuid, template.templateType, template.name);
+            const externalSquadUuids =
+                await this.subscriptionTemplateRepository.findExternalSquadUuidsByTemplateUuid(
+                    uuid,
+                );
 
             await this.subscriptionTemplateRepository.deleteByUUID(uuid);
+
+            await this.cacheService.invalidateTemplateCaches({
+                uuid: template.uuid,
+                templateType: template.templateType,
+                names: [template.name],
+                externalSquadUuids,
+            });
 
             return ok(true);
         } catch (error) {
@@ -354,17 +509,6 @@ export class SubscriptionTemplateService {
         }
 
         return templateContent;
-    }
-
-    private async removeCachedTemplate(
-        uuid: string,
-        type: TSubscriptionTemplateType,
-        name: string = DEFAULT_TEMPLATE_NAME,
-    ): Promise<void> {
-        await this.rawCacheService.del(CACHE_KEYS.SUBSCRIPTION_TEMPLATE(name, type));
-        if (type === 'XRAY_JSON') {
-            await this.rawCacheService.del(CACHE_KEYS.XRAY_JSON_TEMPLATE(uuid));
-        }
     }
 
     public async getTags(): Promise<TResult<string[]>> {

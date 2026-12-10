@@ -101,6 +101,7 @@ export class RawCacheService {
     }
 
     async del(key: string): Promise<void> {
+        this.memoryCacheService.deleteLocal(key);
         await this.redis.del(key);
         await this.memoryCacheService.invalidate(key);
     }
@@ -188,6 +189,21 @@ export class RawCacheService {
 
     async exists(key: string): Promise<boolean> {
         return (await this.redis.exists(key)) === 1;
+    }
+
+    async acquireLock(key: string, token: string, ttlSeconds: number): Promise<boolean> {
+        const result = await this.redis.set(key, token, 'EX', ttlSeconds, 'NX');
+        return result === 'OK';
+    }
+
+    async releaseLock(key: string, token: string): Promise<boolean> {
+        const released = await this.redis.eval(
+            'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end',
+            1,
+            key,
+            token,
+        );
+        return released === 1;
     }
 
     async rename(oldKey: string, newKey: string): Promise<void> {

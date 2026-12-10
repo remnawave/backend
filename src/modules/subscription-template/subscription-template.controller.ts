@@ -18,6 +18,7 @@ import {
     GetSubscriptionTemplateCommand,
     GetSubscriptionTemplatesCommand,
     ReorderSubscriptionTemplateCommand,
+    SyncSubscriptionTemplateCommand,
     UpdateSubscriptionTemplateCommand,
 } from '@libs/contracts/commands';
 import {
@@ -39,6 +40,8 @@ import {
     GetTemplatesResponseDto,
     ReorderSubscriptionTemplatesBodyDto,
     ReorderSubscriptionTemplatesResponseDto,
+    SyncTemplateParamDto,
+    SyncTemplateResponseDto,
     UpdateTemplateResponseDto,
     UpdateTemplateBodyDto,
 } from './dtos/subscription-templates.dtos';
@@ -123,7 +126,22 @@ export class SubscriptionTemplateController {
             body.name?.trim() ?? undefined,
             body.templateJson ?? undefined,
             body.encodedTemplateYaml ?? undefined,
+            body.remoteSource,
         );
+
+        const data = errorHandler(result);
+        return {
+            response: data,
+        };
+    }
+
+    @Endpoint({
+        command: SyncSubscriptionTemplateCommand,
+        httpCode: HttpStatus.OK,
+        type: SyncTemplateResponseDto,
+    })
+    async syncTemplate(@Param() param: SyncTemplateParamDto): Promise<SyncTemplateResponseDto> {
+        const result = await this.subscriptionTemplateService.syncRemoteTemplate(param.uuid);
 
         const data = errorHandler(result);
         return {

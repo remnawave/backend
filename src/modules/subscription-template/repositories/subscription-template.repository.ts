@@ -8,10 +8,22 @@ import { Injectable } from '@nestjs/common';
 import { TxKyselyService } from '@common/database/tx-kysely.service';
 import { values } from '@common/helpers/kysely/values';
 import { ICrud } from '@common/types/crud-port';
-import { TSubscriptionTemplateType } from '@libs/contracts/constants';
+import {
+    REMOTE_TEMPLATE_SYNC_STATUS,
+    SUBSCRIPTION_TEMPLATE_TYPE,
+    TSubscriptionTemplateType,
+} from '@libs/contracts/constants';
 
 import { SubscriptionTemplateEntity } from '../entities/subscription-template.entity';
 import { SubscriptionTemplateConverter } from '../subscription-template.converter';
+
+export interface UpdateRemoteSyncStateCasParams {
+    uuid: string;
+    expectedRemoteUrl: string;
+    expectedRevision: number;
+    data: Prisma.SubscriptionTemplateUpdateManyMutationInput;
+    extraWhere?: Prisma.SubscriptionTemplateWhereInput;
+}
 
 @Injectable()
 export class SubscriptionTemplateRepository implements ICrud<SubscriptionTemplateEntity> {
@@ -45,8 +57,11 @@ export class SubscriptionTemplateRepository implements ICrud<SubscriptionTemplat
 
     public async update({
         uuid,
+        incrementRemoteRevision,
         ...data
-    }: Partial<SubscriptionTemplateEntity>): Promise<SubscriptionTemplateEntity> {
+    }: Partial<SubscriptionTemplateEntity> & {
+        incrementRemoteRevision?: boolean;
+    }): Promise<SubscriptionTemplateEntity> {
         const model = this.converter.fromEntityToPrismaModel({
             uuid,
             ...data,
@@ -55,6 +70,7 @@ export class SubscriptionTemplateRepository implements ICrud<SubscriptionTemplat
             where: { uuid },
             data: {
                 ...model,
+                ...(incrementRemoteRevision ? { remoteRevision: { increment: 1 } } : {}),
                 templateJson: model.templateJson as Prisma.InputJsonValue,
             },
         });
@@ -116,6 +132,14 @@ export class SubscriptionTemplateRepository implements ICrud<SubscriptionTemplat
                 templateType: true,
                 uuid: true,
                 tags: true,
+                remoteUrl: true,
+                remoteUpdateIntervalMinutes: true,
+                remoteStatus: true,
+                remoteLastCheckedAt: true,
+                remoteLastSyncedAt: true,
+                remoteLastContentUpdatedAt: true,
+                remoteNextSyncAt: true,
+                remoteLastError: true,
                 ...(withContent
                     ? {
                           templateYaml: true,
@@ -128,6 +152,78 @@ export class SubscriptionTemplateRepository implements ICrud<SubscriptionTemplat
             },
         });
         return result.map((item) => new SubscriptionTemplateEntity(item));
+    }
+
+    public async findDueRemoteTemplates(
+        now: Date,
+        limit: number,
+        staleSyncingBefore: Date,
+    ): Promise<SubscriptionTemplateEntity[]> {
+        const result = await this.prisma.tx.subscriptionTemplate.findMany({
+            where: {
+                templateType: SUBSCRIPTION_TEMPLATE_TYPE.XRAY_JSON,
+                remoteUrl: { not: null },
+                OR: [
+                    {
+                        remoteNextSyncAt: { lte: now },
+                        OR: [
+                            { remoteStatus: null },
+                            { NOT: { remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.SYNCING } },
+                        ],
+                    },
+                    {
+                        remoteNextSyncAt: null,
+                        OR: [
+                            { remoteStatus: null },
+                            { NOT: { remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.SYNCING } },
+                        ],
+                    },
+                    {
+                        remoteStatus: REMOTE_TEMPLATE_SYNC_STATUS.SYNCING,
+                        OR: [
+                            { remoteLastCheckedAt: null },
+                            { remoteLastCheckedAt: { lte: staleSyncingBefore } },
+                        ],
+                    },
+                ],
+            },
+            orderBy: [{ remoteNextSyncAt: 'asc' }, { updatedAt: 'asc' }],
+            take: limit,
+        });
+
+        return this.converter.fromPrismaModelsToEntities(result);
+    }
+
+    public async updateRemoteSyncStateIfUnchanged(
+        params: UpdateRemoteSyncStateCasParams,
+    ): Promise<{ updated: boolean; template: SubscriptionTemplateEntity | null }> {
+        const result = await this.prisma.tx.subscriptionTemplate.updateMany({
+            where: {
+                uuid: params.uuid,
+                remoteUrl: params.expectedRemoteUrl,
+                remoteRevision: params.expectedRevision,
+                ...params.extraWhere,
+            },
+            data: params.data,
+        });
+
+        if (result.count === 0) {
+            return { updated: false, template: null };
+        }
+
+        const updatedTemplate = await this.findByUUID(params.uuid);
+        return {
+            updated: updatedTemplate !== null,
+            template: updatedTemplate,
+        };
+    }
+
+    public async findExternalSquadUuidsByTemplateUuid(templateUuid: string): Promise<string[]> {
+        const links = await this.prisma.tx.externalSquadsTemplates.findMany({
+            where: { templateUuid },
+            select: { externalSquadUuid: true },
+        });
+        return links.map((link) => link.externalSquadUuid);
     }
 
     public async getTemplateByNameAndTypeOrGetDefault(
