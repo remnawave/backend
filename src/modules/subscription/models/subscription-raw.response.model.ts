@@ -1,3 +1,4 @@
+import { createSmproxyLink } from '@common/helpers/smproxy-link';
 import { TResetPeriods, TUsersStatus } from '@libs/contracts/constants';
 
 export class SubscriptionRawResponse {
@@ -20,6 +21,7 @@ export class SubscriptionRawResponse {
     public links: string[];
     public ssConfLinks: Record<string, string>;
     public subscriptionUrl: string;
+    public smproxyUrl?: string;
 
     constructor(data: SubscriptionRawResponse) {
         this.isFound = data.isFound;
@@ -27,5 +29,8 @@ export class SubscriptionRawResponse {
         this.links = data.links || [];
         this.ssConfLinks = data.ssConfLinks || {};
         this.subscriptionUrl = data.subscriptionUrl;
+        if (/^https?:\/\//.test(data.subscriptionUrl)) {
+            this.smproxyUrl = createSmproxyLink(data.subscriptionUrl);
+        }
     }
 }
