@@ -35,3 +35,24 @@ node --test /tmp/remna-smproxy-test/test/smproxy-link.test.cjs
 ```
 
 Use the project dependencies. Tests use a temporary RSA key; no client private key or user subscription is required. Full database/API integration testing is separate.
+
+## Administrator response rule
+
+Place a SMProxy rule before a generic client/browser rule in the existing ordered
+response rules, choosing your existing raw link template. For the built-in Xray
+share-link generator (only the protocols that generator already supports):
+
+```json
+{
+  "name": "SMProxy",
+  "enabled": true,
+  "operator": "AND",
+  "conditions": [{"headerName": "user-agent", "operator": "STARTS_WITH", "value": "SMProxy/", "caseSensitive": false}],
+  "responseType": "XRAY_BASE64",
+  "responseModifications": {}
+}
+```
+
+Do not overwrite administrator rules automatically. External mixed-protocol
+templates must explicitly include SMProxy in their own client filters too; adding
+SMProxy to this backend cannot change a different template service's filters.
