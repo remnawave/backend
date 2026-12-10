@@ -21,6 +21,7 @@
     "dev:scheduler": "NODE_ENV=development INSTANCE_TYPE=scheduler rspack --watch --mode development",
     "build": "NODE_ENV=production rspack build",
     "build:seed": "NODE_ENV=production BUILD_SEED=1 rspack build",
+    "test": "sh -c 'rm -rf .test-dist && tsc -p tsconfig.test.json && node -r ./test/register-paths.cjs --test \".test-dist/test/**/*.test.js\"; s=$?; rm -rf .test-dist; exit $s'",
     "migrate:dev": "prisma migrate dev",
     "migrate:generate": "prisma generate",
     "migrate:deploy": "prisma migrate deploy",
