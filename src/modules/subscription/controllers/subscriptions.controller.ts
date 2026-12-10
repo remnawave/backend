@@ -1,6 +1,7 @@
 import type { Request } from 'express';
 
 import {
+    BadRequestException,
     Body,
     Controller,
     HttpStatus,
@@ -86,7 +87,7 @@ export class SubscriptionsController {
         return {
             response: new AllSubscriptionsResponseModel({
                 total: data.total,
-                subscriptions: data.subscriptions.map((item) => new SubscriptionRawResponse(item)),
+                subscriptions: data.subscriptions.map((item) => new SubscriptionRawResponse(item, 'none')),
             }),
         };
     }
@@ -98,6 +99,7 @@ export class SubscriptionsController {
     })
     async getSubscriptionByUsername(
         @Param() param: GetSubscriptionByUsernameParamDto,
+        @Query('smproxyEncryption') smproxyEncryption: string = 'none',
     ): Promise<GetSubscriptionByUsernameResponseDto> {
         const { username } = param;
         const result = await this.subscriptionService.getSubscriptionInfo({
@@ -109,9 +111,10 @@ export class SubscriptionsController {
         });
 
         const data = errorHandler(result);
+        if (!['none', 'crypt2'].includes(smproxyEncryption)) throw new BadRequestException('Unsupported SMProxy import encryption');
 
         return {
-            response: new SubscriptionRawResponse(data),
+            response: new SubscriptionRawResponse(data, smproxyEncryption),
         };
     }
 
@@ -122,6 +125,7 @@ export class SubscriptionsController {
     })
     async getSubscriptionByShortUuidProtected(
         @Param() param: GetSubscriptionByShortUuidProtectedParamDto,
+        @Query('smproxyEncryption') smproxyEncryption: string = 'none',
     ): Promise<GetSubscriptionByShortUuidProtectedResponseDto> {
         const { shortUuid } = param;
         const result = await this.subscriptionService.getSubscriptionInfo({
@@ -133,9 +137,10 @@ export class SubscriptionsController {
         });
 
         const data = errorHandler(result);
+        if (!['none', 'crypt2'].includes(smproxyEncryption)) throw new BadRequestException('Unsupported SMProxy import encryption');
 
         return {
-            response: new SubscriptionRawResponse(data),
+            response: new SubscriptionRawResponse(data, smproxyEncryption),
         };
     }
 
@@ -146,6 +151,7 @@ export class SubscriptionsController {
     })
     async getSubscriptionByUuid(
         @Param() param: GetSubscriptionByIdParamDto,
+        @Query('smproxyEncryption') smproxyEncryption: string = 'none',
     ): Promise<GetSubscriptionByIdResponseDto> {
         const { userId } = param;
         const result = await this.subscriptionService.getSubscriptionInfo({
@@ -157,9 +163,10 @@ export class SubscriptionsController {
         });
 
         const data = errorHandler(result);
+        if (!['none', 'crypt2'].includes(smproxyEncryption)) throw new BadRequestException('Unsupported SMProxy import encryption');
 
         return {
-            response: new SubscriptionRawResponse(data),
+            response: new SubscriptionRawResponse(data, smproxyEncryption),
         };
     }
 
