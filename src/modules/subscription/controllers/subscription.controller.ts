@@ -1,6 +1,6 @@
 import { Response } from 'express';
 
-import { Controller, Get, HttpStatus, Param, Res, UseFilters } from '@nestjs/common';
+import { BadRequestException, Controller, Get, HttpStatus, Param, Query, Res, UseFilters } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 
 import { Endpoint } from '@common/decorators/base-endpoint';
@@ -68,7 +68,9 @@ export class SubscriptionController {
     })
     async getSubscriptionInfoByShortUuid(
         @Param() param: GetSubscriptionInfoParamDto,
+        @Query('smproxyEncryption') smproxyEncryption: string = 'none',
     ): Promise<GetSubscriptionInfoResponseDto> {
+        if (!['none', 'crypt2'].includes(smproxyEncryption)) throw new BadRequestException('Unsupported SMProxy import encryption');
         const result = await this.subscriptionService.getSubscriptionInfo({
             searchBy: {
                 uniqueField: param.shortUuid,
@@ -79,7 +81,7 @@ export class SubscriptionController {
 
         const data = errorHandler(result);
         return {
-            response: data,
+            response: new SubscriptionRawResponse(data, smproxyEncryption),
         };
     }
 

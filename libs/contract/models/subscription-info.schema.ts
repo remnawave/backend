@@ -23,4 +23,5 @@ export const SubscriptionInfoSchema = z.object({
     links: z.array(z.string()),
     ssConfLinks: z.record(z.string(), z.string()),
     subscriptionUrl: z.string(),
+    smproxyUrl: z.string().optional(),
 });

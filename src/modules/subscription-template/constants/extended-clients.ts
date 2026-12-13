@@ -1,4 +1,5 @@
 export const EXTENDED_CLIENTS_REGEXES = [
+    /^SMProxy\//i,
     /^FlClash ?X\//,
     /^Flowvy\//,
     /^prizrak-box\//,

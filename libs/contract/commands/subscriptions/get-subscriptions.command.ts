@@ -50,6 +50,7 @@ export namespace GetSubscriptionsCommand {
                     links: z.array(z.string()),
                     ssConfLinks: z.record(z.string(), z.string()),
                     subscriptionUrl: z.string(),
+                    smproxyUrl: z.string().optional(),
                 }),
             ),
             total: z.number(),

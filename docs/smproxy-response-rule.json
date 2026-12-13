@@ -1,0 +1,35 @@
+{
+  "name": "SMProxy",
+  "description": "Native metadata for SMProxy; adjust the template and issued Provider ID",
+  "enabled": true,
+  "operator": "AND",
+  "conditions": [
+    {
+      "headerName": "user-agent",
+      "operator": "STARTS_WITH",
+      "value": "SMProxy/",
+      "caseSensitive": false
+    }
+  ],
+  "responseType": "XRAY_BASE64",
+  "responseModifications": {
+    "headers": [
+      {
+        "key": "s-providerid",
+        "value": "YOUR_ISSUED_PROVIDER_ID"
+      },
+      {
+        "key": "s-siteurl",
+        "value": "https://provider.example/account"
+      },
+      {
+        "key": "support-url",
+        "value": "https://provider.example/support"
+      },
+      {
+        "key": "s-hide-protocol",
+        "value": "0"
+      }
+    ]
+  }
+}
