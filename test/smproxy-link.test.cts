@@ -75,3 +75,14 @@ test('individual and list contracts retain optional import URL', () => {
     const {smproxyUrl,...without}=data;
     assert.equal(SubscriptionInfoSchema.parse(without).smproxyUrl,undefined);
 });
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { ResponseRuleSchema } from '../libs/contract/models/response-rules/response-rule.schema.js';
+test('ready native response rule matches the actual panel schema and retains its headers', () => {
+    const source = JSON.parse(readFileSync(resolve(__dirname, '../docs/smproxy-response-rule.json'), 'utf8'));
+    const rule = ResponseRuleSchema.parse(source);
+    assert.deepEqual(rule.conditions, [{headerName:'user-agent',operator:'STARTS_WITH',value:'SMProxy/',caseSensitive:false}]);
+    assert.deepEqual(rule.responseModifications.headers, source.responseModifications.headers);
+    assert.equal(rule.responseModifications.headers.find(h => h.key === 's-hide-protocol')?.value, '0');
+});

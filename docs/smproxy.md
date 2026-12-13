@@ -1,4 +1,4 @@
-# SMProxy integration (crypt2 only)
+# SMProxy native metadata and opt-in crypt2 imports
 
 SMProxy keeps its own `SMProxy/version/build-platform` User-Agent. No impersonation
 or silent User-Agent retries are needed. Keep normal subscription responses and
@@ -72,3 +72,22 @@ the explicit selection at the response boundary; list responses choose plain.
 Wrapping a response preserves its import link without generating another RSA key
 wrap. Cached metadata is reused only for the same source URL and selection.
 Both individual and list API schemas include the optional field.
+
+## Native response headers (implemented existing backend path)
+
+Remnawave already emits custom subscription headers. Use `customResponseHeaders`
+for shared fields, or `responseModifications.headers` on the existing ordered
+SMProxy response rule to scope native fields to our User-Agent. The backend merges
+these into actual subscription responses; this does not require a second header
+engine or new HWID request handling. Existing computed quota/refill/device headers
+remain panel-owned: do not override them with made-up constants.
+
+[Ready rule JSON](smproxy-response-rule.json) is validated against the current
+response-rule schema by the focused tests. Adjust its template for the protocols
+your server actually provides, remove unwanted header entries, and replace the
+issued Provider ID. Add routing/DNS/appearance fields only as needed using the
+[public metadata contract](https://docs.smproxy.io/en/dev-docs/subscription-metadata/).
+The existing header editor accepts these names. Text with Unicode/newlines should
+be encoded as `base64:`; HTTP values must not contain literal newlines. Native
+`s-*` settings and their aliases follow client priority and privilege checks.
+Rules are not inserted or administrator settings overwritten automatically.
