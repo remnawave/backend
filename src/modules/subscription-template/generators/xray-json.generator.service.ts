@@ -496,7 +496,7 @@ export class XrayJsonGeneratorService {
 
         const config: XrayJsonConfig = {
             ...template,
-            outbounds: [...injectedOutbounds, ...template.outbounds],
+            outbounds: [...injectedOutbounds, ...(template.outbounds ?? [])],
             remarks: host.finalRemark,
         };
 
