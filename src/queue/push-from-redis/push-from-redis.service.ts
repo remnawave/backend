@@ -36,6 +36,8 @@ export class PushFromRedisQueueService
     public async recordUserUsageDelayed(payload: IRecordUserUsageFromRedisPayload) {
         return this.addJob(PushFromRedisJobNames.recordUserUsage, payload, {
             delay: 120_000, // 2 minutes
+            attempts: 8,
+            backoff: { type: 'exponential', delay: 5_000 },
             deduplication: {
                 id: `${payload.redisKey}_PFR`,
             },

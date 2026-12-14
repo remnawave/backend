@@ -49,8 +49,14 @@ export class NodesUserUsageHistoryRepository implements ICrudHistoricalRecords<N
 
     public async bulkUpsertUsageHistory(
         userUsageHistoryList: NodesUserUsageHistoryEntity[],
+        batchId: string,
+        usageDate: string,
     ): Promise<void> {
-        const { query } = new BulkUpsertHistoryEntryBuilder(userUsageHistoryList);
+        const { query } = new BulkUpsertHistoryEntryBuilder(
+            userUsageHistoryList,
+            batchId,
+            usageDate,
+        );
         await this.prisma.tx.$executeRaw<void>(query);
     }
 

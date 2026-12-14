@@ -1,13 +1,13 @@
+import { InjectRedis } from '@songkeys/nestjs-redis';
 import { Job } from 'bullmq';
+import Redis from 'ioredis';
 
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { CommandBus } from '@nestjs/cqrs';
 
 import { TypedConfigService } from '@common/config/app-config';
-import { RawCacheService } from '@common/raw-cache';
-import { EXPORT_TO_STREAM_KEYS, INTERNAL_CACHE_KEYS } from '@libs/contracts/constants';
-import { USER_USAGE_STREAM_MESSAGE_VERSION } from '@libs/contracts/models';
+import { EXPORT_TO_STREAM_KEYS } from '@libs/contracts/constants';
 
 import { BulkUpsertUserHistoryEntryCommand } from '@modules/nodes-user-usage-history/commands/bulk-upsert-user-history-entry';
 import { NodesUserUsageHistoryEntity } from '@modules/nodes-user-usage-history/entities';
@@ -15,6 +15,7 @@ import { NodesUserUsageHistoryEntity } from '@modules/nodes-user-usage-history/e
 import { QUEUES_NAMES } from '../queue.enum';
 import { PushFromRedisJobNames } from './enums';
 import { IRecordUserUsageFromRedisPayload } from './interfaces';
+import { UsageHistoryBuffer } from './usage-history-buffer';
 
 @Processor(QUEUES_NAMES.PUSH_TO_DB, {
     concurrency: 10,
@@ -31,7 +32,7 @@ export class PushFromRedisQueueProcessor extends WorkerHost implements OnApplica
 
     constructor(
         private readonly commandBus: CommandBus,
-        private readonly rawCacheService: RawCacheService,
+        @InjectRedis() private readonly redis: Redis,
         private readonly configService: TypedConfigService,
     ) {
         super();
@@ -71,91 +72,40 @@ export class PushFromRedisQueueProcessor extends WorkerHost implements OnApplica
 
     private async handleRecordUserUsageJob(job: Job<IRecordUserUsageFromRedisPayload>) {
         const { redisKey } = job.data;
-        const processingKey = `${redisKey}${INTERNAL_CACHE_KEYS.PROCESSING_POSTFIX}`;
+        if (this.disableUserUsageRecords && !this.exportToStreamEnabled) return;
 
-        try {
-            if (this.disableUserUsageRecords && !this.exportToStreamEnabled) {
-                return;
-            }
+        const nodeId = BigInt(redisKey.split(':')[1]);
+        const buffer = new UsageHistoryBuffer(this.redis, redisKey);
+        let allowNew = true;
+        while (true) {
+            const batch = await buffer.claim(allowNew);
+            if (!batch) return;
+            if (batch.started) allowNew = false;
 
-            const exists = await this.rawCacheService.exists(redisKey);
-
-            if (!exists) {
-                return;
-            }
-
-            await this.rawCacheService.rename(redisKey, processingKey);
-
-            const nodeId = BigInt(redisKey.split(':')[1]);
-
-            for await (const batch of this.scanAndBatch(processingKey, nodeId)) {
-                if (!this.disableUserUsageRecords) {
-                    await this.commandBus.execute(new BulkUpsertUserHistoryEntryCommand(batch));
-                }
-                if (this.exportToStreamEnabled) {
-                    await this.exportBatchToStream(nodeId, batch);
-                }
-            }
-
-            return;
-        } catch (error) {
-            this.logger.error(
-                `Error handling "${PushFromRedisJobNames.recordUserUsage}" job: ${error}`,
-            );
-            return;
-        } finally {
-            await this.rawCacheService.del(processingKey);
-        }
-    }
-
-    private async exportBatchToStream(
-        nodeId: bigint,
-        batch: NodesUserUsageHistoryEntity[],
-    ): Promise<void> {
-        try {
-            const parts: string[] = [];
-            for (const entry of batch) {
-                parts.push(`${entry.userId}:${entry.totalBytes}`);
-            }
-
-            await this.rawCacheService.xaddTrimmed(
-                EXPORT_TO_STREAM_KEYS.USER_USAGE,
-                this.exportToStreamMaxLen,
-                {
-                    v: USER_USAGE_STREAM_MESSAGE_VERSION,
-                    nodeId: nodeId.toString(),
-                    ts: new Date().toISOString(),
-                    records: parts.join(';'),
-                },
-            );
-        } catch (error) {
-            this.logger.error(`Error exporting usage batch to stream: ${error}`);
-        }
-    }
-
-    private async *scanAndBatch(
-        key: string,
-        nodeId: bigint,
-        batchSize: number = 10_000,
-    ): AsyncGenerator<NodesUserUsageHistoryEntity[]> {
-        const stream = this.rawCacheService.hscanStream(key, { count: batchSize });
-
-        for await (const chunk of stream) {
-            const batch: NodesUserUsageHistoryEntity[] = [];
-
-            for (let i = 0; i < chunk.length; i += 2) {
-                batch.push(
-                    new NodesUserUsageHistoryEntity({
-                        nodeId,
-                        userId: BigInt(chunk[i]),
-                        totalBytes: BigInt(chunk[i + 1]),
-                    }),
+            if (!this.disableUserUsageRecords) {
+                const entries = batch.users.map(
+                    (user, i) =>
+                        new NodesUserUsageHistoryEntity({
+                            nodeId,
+                            userId: BigInt(user),
+                            totalBytes: BigInt(batch.bytes[i]),
+                        }),
+                );
+                await this.commandBus.execute(
+                    new BulkUpsertUserHistoryEntryCommand(entries, batch.id, batch.date),
                 );
             }
 
-            if (batch.length > 0) {
-                yield batch;
-            }
+            const records = this.exportToStreamEnabled
+                ? batch.users.map((user, i) => `${user}:${batch.bytes[i]}`).join(';')
+                : undefined;
+            const acknowledged = await buffer.acknowledge(
+                batch.id,
+                nodeId,
+                this.exportToStreamMaxLen,
+                records,
+            );
+            if (!acknowledged) return;
         }
     }
 }
