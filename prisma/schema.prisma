@@ -231,6 +231,14 @@ model Integrations {
   @@map("integrations")
 }
 
+model NodesUserUsageBatches {
+  id        String   @id @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("nodes_user_usage_batches")
+}
+
 model NodesUserUsageHistory {
   nodeId BigInt @map("node_id")
   userId BigInt @map("user_id")
