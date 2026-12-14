@@ -215,10 +215,12 @@ export class XrayJsonGeneratorService {
             )) as unknown as XrayJsonConfig;
 
             const configs: XrayJsonConfig[] = [];
+            const eligibleHosts = hosts.filter(
+                (host) => !host.metadata.excludeFromSubscriptionTypes.includes('XRAY_JSON'),
+            );
 
-            for (const host of hosts) {
+            for (const host of eligibleHosts) {
                 if (host.metadata.isHidden) continue;
-                if (host.metadata.excludeFromSubscriptionTypes.includes('XRAY_JSON')) continue;
 
                 const baseTemplate = ignoreHostXrayJsonTemplate
                     ? templateContent
@@ -229,7 +231,7 @@ export class XrayJsonGeneratorService {
                     const injected = this.applyRemnawaveInjector(
                         baseTemplate,
                         host,
-                        hosts,
+                        eligibleHosts,
                         isExtendedClient,
                         mapperContext,
                     );
