@@ -1,9 +1,9 @@
 // init: 0c6711a63dc2571a9b7a69a5ae00219be616ac47d38f4c6e02caff8b3c7315b4
-// prev: 8360aea32ccc607381501994bd15cee0557c0e7ae7db5153f385bde714496d24
-// next: 5551e5ceadbd8f900b78926049cb72ef63e9287f6f73d77a7c5237ccc4368f91
+// prev: 5551e5ceadbd8f900b78926049cb72ef63e9287f6f73d77a7c5237ccc4368f91
+// next: fc5dd03e4b71897c492d30e371ad9626e720a93a502beeada25a1e67f0e61ef6
 
 export const PREV_SRR_CONFIG_HASH =
-    '8360aea32ccc607381501994bd15cee0557c0e7ae7db5153f385bde714496d24';
+    '5551e5ceadbd8f900b78926049cb72ef63e9287f6f73d77a7c5237ccc4368f91';
 
 export const SRR_DEFAULT_CONFIG = {
     version: '1',
@@ -82,6 +82,21 @@ export const SRR_DEFAULT_CONFIG = {
                 },
             ],
             responseType: 'CLASH',
+        },
+        {
+            name: 'Surge (iOS, macOS)',
+            description: 'Response with generated Surge config (Surge Template)',
+            enabled: true,
+            operator: 'AND',
+            conditions: [
+                {
+                    headerName: 'user-agent',
+                    operator: 'REGEX',
+                    value: '^surge',
+                    caseSensitive: false,
+                },
+            ],
+            responseType: 'SURGE',
         },
         {
             name: 'Fallback Base64',
