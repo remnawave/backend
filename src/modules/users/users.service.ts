@@ -131,7 +131,7 @@ export class UsersService {
                 }
             }
 
-            return fail(ERRORS.CREATE_USER_ERROR);
+            return fail(this.resolveMissingSquadError(error) ?? ERRORS.CREATE_USER_ERROR);
         }
     }
 
@@ -255,7 +255,7 @@ export class UsersService {
         } catch (error) {
             this.logger.error(error);
 
-            return fail(ERRORS.UPDATE_USER_ERROR);
+            return fail(this.resolveMissingSquadError(error) ?? ERRORS.UPDATE_USER_ERROR);
         }
     }
 
@@ -871,5 +871,32 @@ export class UsersService {
         const nanoid = customAlphabet(alphabet, length);
 
         return nanoid();
+    }
+
+    /**
+     * Foreign key violations are reported as P2003 by Prisma Client and as P2010 (SQLSTATE 23503)
+     * by raw queries, which is how Kysely queries are executed.
+     */
+    private resolveMissingSquadError(error: unknown) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return null;
+
+        let details: unknown;
+        if (error.code === 'P2003') {
+            details = error.meta?.constraint;
+        } else if (error.code === 'P2010' && error.meta?.code === '23503') {
+            details = error.meta.message;
+        }
+
+        if (typeof details !== 'string') return null;
+
+        if (details.includes('users_external_squad_uuid_fkey')) {
+            return ERRORS.EXTERNAL_SQUAD_NOT_FOUND;
+        }
+
+        if (details.includes('internal_squad_members_internal_squad_uuid_fkey')) {
+            return ERRORS.INTERNAL_SQUAD_NOT_FOUND;
+        }
+
+        return null;
     }
 }
