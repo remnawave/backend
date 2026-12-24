@@ -103,6 +103,11 @@ export const ResponseRuleModificationsSchema = z
                     },
                 ],
             }),
+        xrayJsonFlatOutbounds: z.boolean().optional().meta({
+            title: 'Flat Xray JSON Outbounds',
+            markdownDescription:
+                'Use flat settings for generated VLESS, Shadowsocks and Trojan outbounds in XRAY_JSON (default). Set to false for older clients that require settings.vnext or settings.servers. Host Mapper runs on the selected format.',
+        }),
         ignoreHostXrayJsonTemplate: z.boolean().optional().meta({
             title: 'Ignore Host Xray Json Template',
             markdownDescription:

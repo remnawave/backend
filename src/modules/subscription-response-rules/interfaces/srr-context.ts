@@ -15,6 +15,7 @@ export interface ISRRContext {
     subscriptionSettings: SubscriptionSettingsEntity;
     overrideTemplateName?: string;
     templateByExternalSquad?: { externalSquads: string[]; template: string }[];
+    xrayJsonFlatOutbounds?: boolean;
     ignoreHostXrayJsonTemplate?: boolean;
     headersToApply?: Record<string, string>;
     ignoreServeJsonAtBaseSubscription?: boolean;
