@@ -1,7 +1,10 @@
-import type { TRemnawaveInjector } from '@libs/contracts/models';
+import type { TRemnawaveInjector, TVlessOutboundFormat } from '@libs/contracts/models';
 
 import { IHostMapperContext } from '@modules/subscription-template/host-mapper';
-import { ResolvedProxyConfig } from '@modules/subscription-template/resolve-proxy/interfaces';
+import {
+    IVlessProtocolOptions,
+    ResolvedProxyConfig,
+} from '@modules/subscription-template/resolve-proxy/interfaces';
 
 export interface StreamSettings {
     network: string;
@@ -25,6 +28,11 @@ export interface OutboundSettings {
     id?: string;
     encryption?: string;
     flow?: string;
+    vnext?: Array<{
+        address: string;
+        port: number;
+        users: IVlessProtocolOptions[];
+    }>;
     servers?: Array<{
         address: string;
         port: number;
@@ -58,5 +66,6 @@ export interface IGenerateConfigParams {
     isExtendedClient: boolean;
     mapperContext: IHostMapperContext;
     overrideTemplateName?: string;
+    vlessOutboundFormat?: TVlessOutboundFormat;
     ignoreHostXrayJsonTemplate?: boolean;
 }

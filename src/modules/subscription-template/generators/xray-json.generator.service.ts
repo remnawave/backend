@@ -4,14 +4,16 @@ import { isNonEmptyObject } from '@common/utils';
 import type {
     TRemnawaveInjectorSelectFrom,
     TRemnawaveInjectorSelector,
+    TVlessOutboundFormat,
 } from '@libs/contracts/models';
 
-import { applyHostMapper, IHostMapperContext } from '../host-mapper';
+import { applyHostMapper } from '../host-mapper';
 import { ResolvedProxyConfig } from '../resolve-proxy/interfaces';
 import { SubscriptionTemplateService } from '../subscription-template.service';
 import {
     IGenerateConfigParams,
     Outbound,
+    OutboundSettings,
     StreamSettings,
     XrayJsonConfig,
 } from './interfaces/xray-json-config.interface';
@@ -23,7 +25,7 @@ type HysteriaConfig = Extract<ResolvedProxyConfig, { protocol: 'hysteria' }>;
 type MasqueConfig = Extract<ResolvedProxyConfig, { protocol: 'masque' }>;
 
 type ProtocolBuilderMap = {
-    vless: (host: VlessConfig) => object;
+    vless: (host: VlessConfig, format?: TVlessOutboundFormat) => OutboundSettings;
     trojan: (host: TrojanConfig) => object;
     shadowsocks: (host: ShadowsocksConfig) => object;
     hysteria: (host: HysteriaConfig) => object;
@@ -50,13 +52,18 @@ type TransportBuilderMap = {
     kcp: (host: KcpConfig) => Record<string, unknown>;
 };
 const PROTOCOL_BUILDERS: ProtocolBuilderMap = {
-    vless: (host) => ({
-        address: host.address,
-        port: host.port,
-        id: host.protocolOptions.id,
-        encryption: host.protocolOptions.encryption || 'none',
-        flow: host.protocolOptions.flow,
-    }),
+    vless: ({ address, port, protocolOptions }, format) => {
+        const user = {
+            id: protocolOptions.id,
+            encryption: protocolOptions.encryption || 'none',
+            flow: protocolOptions.flow,
+        };
+
+        if (format === 'legacy') {
+            return { vnext: [{ address, port, users: [user] }] };
+        }
+        return { address, port, ...user };
+    },
 
     trojan: (host) => ({
         address: host.address,
@@ -200,13 +207,7 @@ export class XrayJsonGeneratorService {
     constructor(private readonly subscriptionTemplateService: SubscriptionTemplateService) {}
 
     public async generateConfig(params: IGenerateConfigParams): Promise<string> {
-        const {
-            hosts,
-            isExtendedClient,
-            mapperContext,
-            overrideTemplateName,
-            ignoreHostXrayJsonTemplate = false,
-        } = params;
+        const { hosts, overrideTemplateName, ignoreHostXrayJsonTemplate = false } = params;
 
         try {
             const templateContent = (await this.subscriptionTemplateService.getCachedTemplateByType(
@@ -226,22 +227,12 @@ export class XrayJsonGeneratorService {
                       templateContent);
 
                 if (baseTemplate.remnawave) {
-                    const injected = this.applyRemnawaveInjector(
-                        baseTemplate,
-                        host,
-                        hosts,
-                        isExtendedClient,
-                        mapperContext,
-                    );
+                    const injected = this.applyRemnawaveInjector(baseTemplate, host, params);
                     if (injected) configs.push(injected);
                     continue;
                 }
 
-                const outboundConfig = this.buildOutboundConfig(
-                    host,
-                    isExtendedClient,
-                    mapperContext,
-                );
+                const outboundConfig = this.buildOutboundConfig(host, params);
                 if (!outboundConfig) continue;
 
                 configs.push({
@@ -261,19 +252,18 @@ export class XrayJsonGeneratorService {
 
     private buildOutboundConfig(
         host: ResolvedProxyConfig,
-        isExtendedClient: boolean,
-        mapperContext: IHostMapperContext,
+        params: IGenerateConfigParams,
         tag = 'proxy',
     ): XrayJsonConfig | null {
         try {
-            const outbound = this.buildOutbound(host, tag, mapperContext);
+            const outbound = this.buildOutbound(host, tag, params);
 
             const config: XrayJsonConfig = {
                 remarks: host.finalRemark,
                 outbounds: [outbound],
             };
 
-            if (isExtendedClient && host.clientOverrides.serverDescription) {
+            if (params.isExtendedClient && host.clientOverrides.serverDescription) {
                 config.meta = {
                     serverDescription: Buffer.from(
                         host.clientOverrides.serverDescription,
@@ -292,12 +282,12 @@ export class XrayJsonGeneratorService {
     private buildOutbound(
         host: ResolvedProxyConfig,
         tag: string,
-        mapperContext: IHostMapperContext,
+        { mapperContext, vlessOutboundFormat }: IGenerateConfigParams,
     ): Outbound {
         const outbound: Outbound = {
             tag,
             protocol: host.protocol,
-            settings: this.buildProtocolSettings(host),
+            settings: this.buildProtocolSettings(host, vlessOutboundFormat),
             streamSettings: this.buildStreamSettings(host),
         };
 
@@ -333,10 +323,13 @@ export class XrayJsonGeneratorService {
         }
     }
 
-    private buildProtocolSettings(host: ResolvedProxyConfig): object {
+    private buildProtocolSettings(
+        host: ResolvedProxyConfig,
+        vlessOutboundFormat?: TVlessOutboundFormat,
+    ): object {
         switch (host.protocol) {
             case 'vless':
-                return PROTOCOL_BUILDERS.vless(host);
+                return PROTOCOL_BUILDERS.vless(host, vlessOutboundFormat);
             case 'trojan':
                 return PROTOCOL_BUILDERS.trojan(host);
             case 'shadowsocks':
@@ -384,21 +377,21 @@ export class XrayJsonGeneratorService {
             useHostRemarkAsTag,
             useHostTagAsTag,
         }: { tagPrefix?: string; useHostRemarkAsTag?: boolean; useHostTagAsTag?: boolean },
-        mapperContext: IHostMapperContext,
+        params: IGenerateConfigParams,
     ): Outbound[] {
         if (useHostRemarkAsTag) {
-            return hosts.map((h) => this.buildOutbound(h, h.finalRemark, mapperContext));
+            return hosts.map((h) => this.buildOutbound(h, h.finalRemark, params));
         }
 
         if (useHostTagAsTag) {
             return hosts.map((h) =>
-                this.buildOutbound(h, h.metadata.tags[0] || h.finalRemark, mapperContext),
+                this.buildOutbound(h, h.metadata.tags[0] || h.finalRemark, params),
             );
         }
 
         const proxyTag = tagPrefix ?? 'proxy';
         return hosts.map((h, i) =>
-            this.buildOutbound(h, i === 0 ? proxyTag : `${proxyTag}-${i + 1}`, mapperContext),
+            this.buildOutbound(h, i === 0 ? proxyTag : `${proxyTag}-${i + 1}`, params),
         );
     }
 
@@ -469,9 +462,7 @@ export class XrayJsonGeneratorService {
     private applyRemnawaveInjector(
         baseTemplate: XrayJsonConfig,
         host: ResolvedProxyConfig,
-        allHosts: ResolvedProxyConfig[],
-        isExtendedClient: boolean,
-        mapperContext: IHostMapperContext,
+        params: IGenerateConfigParams,
     ): XrayJsonConfig | null {
         const { remnawave: injector, ...template } = baseTemplate;
         if (!injector) return null;
@@ -479,17 +470,17 @@ export class XrayJsonGeneratorService {
 
         const injectedOutbounds = [
             ...(injector.addVirtualHostAsOutbound
-                ? [this.buildOutbound(host, 'proxy', mapperContext)]
+                ? [this.buildOutbound(host, 'proxy', params)]
                 : []),
             ...(injector.injectHosts ?? []).flatMap((entry) => {
                 return this.buildTaggedOutbounds(
-                    this.resolveHosts(entry.selector, entry.selectFrom, host, allHosts),
+                    this.resolveHosts(entry.selector, entry.selectFrom, host, params.hosts),
                     {
                         tagPrefix: entry.tagPrefix,
                         useHostRemarkAsTag: entry.useHostRemarkAsTag,
                         useHostTagAsTag: entry.useHostTagAsTag,
                     },
-                    mapperContext,
+                    params,
                 );
             }),
         ];
@@ -500,7 +491,7 @@ export class XrayJsonGeneratorService {
             remarks: host.finalRemark,
         };
 
-        if (isExtendedClient && host.clientOverrides.serverDescription) {
+        if (params.isExtendedClient && host.clientOverrides.serverDescription) {
             config.meta = {
                 serverDescription: Buffer.from(
                     host.clientOverrides.serverDescription,

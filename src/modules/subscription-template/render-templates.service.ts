@@ -105,6 +105,7 @@ export class RenderTemplatesService {
                         isExtendedClient: srrContext.isExtendedClient,
                         mapperContext,
                         overrideTemplateName: srrContext.overrideTemplateName,
+                        vlessOutboundFormat: srrContext.vlessOutboundFormat,
                         ignoreHostXrayJsonTemplate: srrContext.ignoreHostXrayJsonTemplate,
                     }),
                     contentType: SUBSCRIPTION_CONFIG_TYPES['XRAY_JSON'].CONTENT_TYPE,
