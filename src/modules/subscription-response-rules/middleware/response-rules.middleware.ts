@@ -110,8 +110,8 @@ export class ResponseRulesMiddleware implements NestMiddleware {
                 if (mods.subscriptionTemplateByExternalSquad) {
                     ssrContext.templateByExternalSquad = mods.subscriptionTemplateByExternalSquad;
                 }
-                if (mods.vlessOutboundFormat) {
-                    ssrContext.vlessOutboundFormat = mods.vlessOutboundFormat;
+                if (mods.xrayJsonFlatOutbounds !== undefined) {
+                    ssrContext.xrayJsonFlatOutbounds = mods.xrayJsonFlatOutbounds;
                 }
                 if (mods.ignoreHostXrayJsonTemplate) {
                     ssrContext.ignoreHostXrayJsonTemplate = true;

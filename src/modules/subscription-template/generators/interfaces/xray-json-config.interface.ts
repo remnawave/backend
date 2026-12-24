@@ -1,4 +1,4 @@
-import type { TRemnawaveInjector, TVlessOutboundFormat } from '@libs/contracts/models';
+import type { TRemnawaveInjector } from '@libs/contracts/models';
 
 import { IHostMapperContext } from '@modules/subscription-template/host-mapper';
 import {
@@ -40,6 +40,7 @@ export interface OutboundSettings {
         email?: string;
         method?: string;
         uot?: boolean;
+        UoTVersion?: number;
         ivCheck?: boolean;
     }>;
 }
@@ -66,6 +67,6 @@ export interface IGenerateConfigParams {
     isExtendedClient: boolean;
     mapperContext: IHostMapperContext;
     overrideTemplateName?: string;
-    vlessOutboundFormat?: TVlessOutboundFormat;
+    xrayJsonFlatOutbounds?: boolean;
     ignoreHostXrayJsonTemplate?: boolean;
 }

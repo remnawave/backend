@@ -5,9 +5,6 @@ export const ResponseRuleEncryptionSchema = z.object({
     key: z.string(),
 });
 
-const VlessOutboundFormatSchema = z.enum(['flat', 'legacy']);
-export type TVlessOutboundFormat = z.infer<typeof VlessOutboundFormatSchema>;
-
 export const ResponseRuleModificationsSchema = z
     .object({
         headers: z
@@ -106,10 +103,10 @@ export const ResponseRuleModificationsSchema = z
                     },
                 ],
             }),
-        vlessOutboundFormat: VlessOutboundFormatSchema.optional().meta({
-            title: 'VLESS Outbound Format',
+        xrayJsonFlatOutbounds: z.boolean().optional().meta({
+            title: 'Flat Xray JSON Outbounds',
             markdownDescription:
-                'For XRAY_JSON, generate flat VLESS settings by default. Use legacy for older clients that require settings.vnext. Host Mapper runs on the selected format.',
+                'Use flat settings for generated VLESS, Shadowsocks and Trojan outbounds in XRAY_JSON (default). Set to false for older clients that require settings.vnext or settings.servers. Host Mapper runs on the selected format.',
         }),
         ignoreHostXrayJsonTemplate: z.boolean().optional().meta({
             title: 'Ignore Host Xray Json Template',

@@ -4,7 +4,6 @@ import { isNonEmptyObject } from '@common/utils';
 import type {
     TRemnawaveInjectorSelectFrom,
     TRemnawaveInjectorSelector,
-    TVlessOutboundFormat,
 } from '@libs/contracts/models';
 
 import { applyHostMapper } from '../host-mapper';
@@ -25,7 +24,7 @@ type HysteriaConfig = Extract<ResolvedProxyConfig, { protocol: 'hysteria' }>;
 type MasqueConfig = Extract<ResolvedProxyConfig, { protocol: 'masque' }>;
 
 type ProtocolBuilderMap = {
-    vless: (host: VlessConfig, format?: TVlessOutboundFormat) => OutboundSettings;
+    vless: (host: VlessConfig) => object;
     trojan: (host: TrojanConfig) => object;
     shadowsocks: (host: ShadowsocksConfig) => object;
     hysteria: (host: HysteriaConfig) => object;
@@ -51,19 +50,14 @@ type TransportBuilderMap = {
     grpc: (host: GrpcConfig) => Record<string, unknown>;
     kcp: (host: KcpConfig) => Record<string, unknown>;
 };
-const PROTOCOL_BUILDERS: ProtocolBuilderMap = {
-    vless: ({ address, port, protocolOptions }, format) => {
-        const user = {
-            id: protocolOptions.id,
-            encryption: protocolOptions.encryption || 'none',
-            flow: protocolOptions.flow,
-        };
-
-        if (format === 'legacy') {
-            return { vnext: [{ address, port, users: [user] }] };
-        }
-        return { address, port, ...user };
-    },
+const PROTOCOL_BUILDERS = {
+    vless: (host) => ({
+        address: host.address,
+        port: host.port,
+        id: host.protocolOptions.id,
+        encryption: host.protocolOptions.encryption || 'none',
+        flow: host.protocolOptions.flow,
+    }),
 
     trojan: (host) => ({
         address: host.address,
@@ -88,7 +82,7 @@ const PROTOCOL_BUILDERS: ProtocolBuilderMap = {
         uot: host.protocolOptions.uot,
         UoTVersion: host.protocolOptions.uotVersion,
     }),
-};
+} satisfies ProtocolBuilderMap;
 
 const TRANSPORT_BUILDERS: TransportBuilderMap = {
     ws: (host) => ({
@@ -282,12 +276,12 @@ export class XrayJsonGeneratorService {
     private buildOutbound(
         host: ResolvedProxyConfig,
         tag: string,
-        { mapperContext, vlessOutboundFormat }: IGenerateConfigParams,
+        { mapperContext, xrayJsonFlatOutbounds }: IGenerateConfigParams,
     ): Outbound {
         const outbound: Outbound = {
             tag,
             protocol: host.protocol,
-            settings: this.buildProtocolSettings(host, vlessOutboundFormat),
+            settings: this.buildProtocolSettings(host, xrayJsonFlatOutbounds),
             streamSettings: this.buildStreamSettings(host),
         };
 
@@ -325,15 +319,24 @@ export class XrayJsonGeneratorService {
 
     private buildProtocolSettings(
         host: ResolvedProxyConfig,
-        vlessOutboundFormat?: TVlessOutboundFormat,
-    ): object {
+        flatOutbounds = true,
+    ): OutboundSettings {
         switch (host.protocol) {
-            case 'vless':
-                return PROTOCOL_BUILDERS.vless(host, vlessOutboundFormat);
+            case 'vless': {
+                const settings = PROTOCOL_BUILDERS.vless(host);
+                if (flatOutbounds) return settings;
+
+                const { address, port, ...user } = settings;
+                return { vnext: [{ address, port, users: [user] }] };
+            }
             case 'trojan':
-                return PROTOCOL_BUILDERS.trojan(host);
-            case 'shadowsocks':
-                return PROTOCOL_BUILDERS.shadowsocks(host);
+            case 'shadowsocks': {
+                const server =
+                    host.protocol === 'trojan'
+                        ? PROTOCOL_BUILDERS.trojan(host)
+                        : PROTOCOL_BUILDERS.shadowsocks(host);
+                return flatOutbounds ? server : { servers: [server] };
+            }
             case 'hysteria':
                 return PROTOCOL_BUILDERS.hysteria(host);
             case 'masque':
