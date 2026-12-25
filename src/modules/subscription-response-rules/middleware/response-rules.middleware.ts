@@ -113,6 +113,9 @@ export class ResponseRulesMiddleware implements NestMiddleware {
                 if (mods.ignoreHostXrayJsonTemplate) {
                     ssrContext.ignoreHostXrayJsonTemplate = true;
                 }
+                if (mods.includeHostUuidInXrayJson) {
+                    ssrContext.includeHostUuidInXrayJson = true;
+                }
                 if (mods.ignoreServeJsonAtBaseSubscription) {
                     ssrContext.ignoreServeJsonAtBaseSubscription = true;
                 }

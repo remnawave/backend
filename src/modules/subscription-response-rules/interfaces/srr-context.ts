@@ -16,6 +16,7 @@ export interface ISRRContext {
     overrideTemplateName?: string;
     templateByExternalSquad?: { externalSquads: string[]; template: string }[];
     ignoreHostXrayJsonTemplate?: boolean;
+    includeHostUuidInXrayJson?: boolean;
     headersToApply?: Record<string, string>;
     ignoreServeJsonAtBaseSubscription?: boolean;
     disableHwidCheck?: boolean;
