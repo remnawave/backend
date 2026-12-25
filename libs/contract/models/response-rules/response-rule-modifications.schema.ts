@@ -108,6 +108,11 @@ export const ResponseRuleModificationsSchema = z
             markdownDescription:
                 "Each Host may have its own Xray Json Template. If you set this flag to **true**, the Xray Json Template defined by the SRR will be used. **The Host's Xray Json Template will be ignored.**",
         }),
+        includeHostUuidInXrayJson: z.boolean().optional().meta({
+            title: 'Include Host UUID in Xray Json',
+            markdownDescription:
+                'If you set this flag to **true**, each config in the Xray Json subscription will contain the UUID of its Host in `meta.hostUuid`.',
+        }),
         ignoreServeJsonAtBaseSubscription: z.boolean().optional().meta({
             title: 'Ignore Serve Json at Base Subscription',
             markdownDescription:

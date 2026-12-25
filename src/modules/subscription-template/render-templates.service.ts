@@ -106,6 +106,7 @@ export class RenderTemplatesService {
                         mapperContext,
                         overrideTemplateName: srrContext.overrideTemplateName,
                         ignoreHostXrayJsonTemplate: srrContext.ignoreHostXrayJsonTemplate,
+                        includeHostUuidInXrayJson: srrContext.includeHostUuidInXrayJson,
                     }),
                     contentType: SUBSCRIPTION_CONFIG_TYPES['XRAY_JSON'].CONTENT_TYPE,
                 };
