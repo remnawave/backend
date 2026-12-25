@@ -206,6 +206,7 @@ export class XrayJsonGeneratorService {
             mapperContext,
             overrideTemplateName,
             ignoreHostXrayJsonTemplate = false,
+            includeHostUuidInXrayJson = false,
         } = params;
 
         try {
@@ -233,7 +234,9 @@ export class XrayJsonGeneratorService {
                         isExtendedClient,
                         mapperContext,
                     );
-                    if (injected) configs.push(injected);
+                    if (injected) {
+                        configs.push(this.applyHostUuid(injected, host, includeHostUuidInXrayJson));
+                    }
                     continue;
                 }
 
@@ -244,12 +247,21 @@ export class XrayJsonGeneratorService {
                 );
                 if (!outboundConfig) continue;
 
-                configs.push({
-                    ...baseTemplate,
-                    outbounds: [...outboundConfig.outbounds, ...(baseTemplate.outbounds ?? [])],
-                    remarks: outboundConfig.remarks,
-                    meta: outboundConfig.meta,
-                });
+                configs.push(
+                    this.applyHostUuid(
+                        {
+                            ...baseTemplate,
+                            outbounds: [
+                                ...outboundConfig.outbounds,
+                                ...(baseTemplate.outbounds ?? []),
+                            ],
+                            remarks: outboundConfig.remarks,
+                            meta: outboundConfig.meta,
+                        },
+                        host,
+                        includeHostUuidInXrayJson,
+                    ),
+                );
             }
 
             return JSON.stringify(configs, null, 0);
@@ -257,6 +269,16 @@ export class XrayJsonGeneratorService {
             this.logger.error(`Error generating xray-json config: ${error}`);
             return '';
         }
+    }
+
+    private applyHostUuid(
+        config: XrayJsonConfig,
+        host: ResolvedProxyConfig,
+        includeHostUuid: boolean,
+    ): XrayJsonConfig {
+        if (!includeHostUuid) return config;
+
+        return { ...config, meta: { ...config.meta, hostUuid: host.metadata.uuid } };
     }
 
     private buildOutboundConfig(

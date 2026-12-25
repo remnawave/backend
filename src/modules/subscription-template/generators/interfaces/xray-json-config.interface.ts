@@ -49,6 +49,7 @@ export interface XrayJsonConfig {
     outbounds: Outbound[];
     meta?: {
         serverDescription?: string;
+        hostUuid?: string;
     };
     remnawave?: TRemnawaveInjector;
 }
@@ -59,4 +60,5 @@ export interface IGenerateConfigParams {
     mapperContext: IHostMapperContext;
     overrideTemplateName?: string;
     ignoreHostXrayJsonTemplate?: boolean;
+    includeHostUuidInXrayJson?: boolean;
 }
